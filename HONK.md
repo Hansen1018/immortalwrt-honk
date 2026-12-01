@@ -63,14 +63,11 @@ Side effects of the change:
 包的版本号与上游 [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk) 的发布
 保持一致，**两个包各跟各的版本号**：上游每份发布都带一份 `release-manifest.json`，
 里面的 `honk_version` 与 `luci_version` 是分开的 —— 哪个包的内容变了，就只给它升
-版本，另一个不动。现在这里是 `honk` `2026.11.30-r1` 与 `luci-app-honk` `2026.11.28-r1`
-（这一版上游**只升了核心那个包**：核心的 pin 仍是 `f7415d0a`，面板的 Doona 仍是 `776d7f2b`
-（`0.1.0-rc.8`），两个都没换 —— 但上游给 `honk` 包升了版本号，因为**备份逻辑改了**（#43）：
-feed 安装不带 `provenance.json`，`core_commit` 取不到，旧代码会让**整份备份直接失败**
-（`return 1` / `return 2`）；现在改成在 manifest 里记 `core_commit=unknown` 并容忍它，
-校验时只有两边都是真实 commit 才比对。**我们正是 feed 构建** ⇒ 之前备份一直在失败，
-这次修好了。核心归档与 Doona 归档都没变，所以三个 `HONK_HASH_*` 与 Doona 的哈希都不变），
-与上游那份清单逐字一致。
+版本，另一个不动。现在这里是 `honk` `2026.11.30-r1` 与 `luci-app-honk` `2026.12.01.1-r1`
+（这一版上游**只升了面板那个包**：核心的 pin 仍是 `f7415d0a`，`honk` 包仍是 `2026.11.30-r1`，
+面板的 Doona 仍是 `776d7f2b`（`0.1.0-rc.8`）—— 三个都没换，核心归档与 Doona 归档还是原来
+那一份，所以三个 `HONK_HASH_*` 与 Doona 的哈希**都不变**，变的只是 LuCI 侧的脚本与前端文件，
+详见下面那一节）。
 
 面板里的「立即更新」用的清单和 LuCI 的「立即更新」不是同一份：面板在换来源时
 会自己写清单，而它的预设把 **raw 地址排在 jsDelivr 镜像前面**（上游 `src/dae/geodata.ts`
@@ -313,6 +310,35 @@ SQLite 的 WAL 模式**：建管理员时记录先写进 `honk.db-wal`，要等 
 上游那套「settings/repair 直接改写 system.dae」的老流程随单配置模型一起没了：`write_runtime_system`、
 `restore_system`、`restore_old_runtime`、`ensure_loopback_system`、`main_has_system_include`、
 `clash_system_matches` 这几个函数已经没有调用点，一并去掉。
+
+## 上游 v2026.12.01.1：面板的测速、连通性探测与系统健康卡
+
+上游 v2026.12.01.1 只动了面板（`luci-app-honk`），核心一个字没改（pin 仍是 `f7415d0a`，
+Doona 仍是 `776d7f2b`）⇒ 不用重新取核心归档，也不用改任何哈希。新东西全在 LuCI 侧：
+
+- **节点测速**（`node-speedtest.uc`）：对已启用的订阅与手动节点做**并发** TCP 延迟测试，
+  给出最快的那一跳。SSR 故意不做（核心不支持 ShadowsocksR）。它是 ucode 脚本、要开
+  TCP socket ⇒ **面板多了一个依赖 `ucode-mod-socket`**（连带 `curl`）⇒ 镜像里多了
+  `ucode-mod-socket`（很小，一个 `.so`）。
+- **连通性探测**（`proxy-check.sh`）：并发测国内与国外两条路（面板顶端那条），逐个目标
+  打等级（ByteDance、YouTube 等），另有一个 `flush-dns` 动作。
+- **系统健康卡**（`sys-health.sh`）：看内核通道（6.12 stable / 6.6 compat）、BTF 在不在、
+  bpffs 挂没挂、nfqueue 支不支持、IPv4 转发开没开、有没有冲突。
+- 维护页的**健康卡可以收起/展开**（上游 `a7e5f7a`）：这张卡片太高，维护页要反复滚动
+  才看得到上面的包更新与备份；折叠后只留标题行与版本号，展开状态记在 localStorage 里。
+
+这一轮上游**没有碰我们定制过的任何一块**：地理数据那一层（文件仍在 `/etc/honk`、源仍是
+Loyalsoldier/MetaCubeX）、概览页的存储模式显示、zh_Hans 与 zh-cn 的翻译、以及「面板
+更新完重启核心」那条 post-install 改动，原样保留 ⇒ 合并既没丢上游的东西，也没动我们的
+取舍。三个新脚本要能跑，ACL 里得给它们 `exec` 权限（上游加在
+`/usr/share/rpcd/acl.d/luci-app-honk.json` 的「文件」段，与我们的地理数据路径改动在
+**同一份文件**里 ⇒ 两边都保留）。
+
+审查：`bash tools/honk-audit.sh` ⇒ **0 失败 / 0 警告（PASS）**。上游自己的
+`scripts/check.sh` 与 `scripts/verify-source-assets.sh`（独立重新下载 + sha256）在合并后的
+树上都过；白名单与树一致（20 个文件）；核心那 15 个接口还在；配置键我们与上游各 38 个、
+我们没有多出来的键（核心认得我们每一个）；产物里 `luci-app-honk` 已是 `2026.12.01.1-r1`、
+`honk` 仍是 `2026.11.30-r1`，内核仍带 BTF，我们自己的 `geodata.sh` 与 `control.sh` 在镜像里。
 
 ## 地理数据：文件在哪、源在哪、为什么以前更新不了
 
