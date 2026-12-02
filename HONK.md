@@ -538,13 +538,15 @@ argv 访问不可得时，cgroup 钩子改用调用线程的 `comm`」。
 GPL-3.0-or-later）：一套 LuCI 主题（图标栏、面包屑、Ctrl+K 搜索、明暗主题、手机端底栏）
 和一个只读的实时仪表盘（上线状态、CPU/内存/无线/客户端、实时流量、防火墙概览）。
 
-两个包**原样**放在 `package/` 里（上游 v1.3.0，commit `b166c48591c`，文件与上游逐字节
+这些包**原样**放在 `package/` 里（上游 v1.3.0，commit `b166c48591c`，文件与上游逐字节
 一致）：
 
 | 包 | 作用 |
 |---|---|
 | `package/luci-theme-vantage` | 主题本身（`/www/luci-static/vantage`） |
 | `package/luci-app-vantage` | 仪表盘（登录后的首页 `admin/dashboard`） |
+| `package/luci-app-vantage-traffic` | 流量磁贴的附加包（内核连接计数） |
+| `package/luci-app-vantage-tailscale` | Tailscale 磁贴的附加包（1.3.0 起，**这个分支收了**） |
 
 用「放进树里」而不是加 feed：`feeds.conf` 与 `.config` 都不进 git，feed 的写法在这个
 分支里留不下来；放进 `package/` 才能随分支一起走，编译时也不必再联网取一次。
@@ -563,9 +565,9 @@ GPL-3.0-or-later）：一套 LuCI 主题（图标栏、面包屑、Ctrl+K 搜索
 
 ```sh
 git clone --depth 1 --branch v1.2.2 https://github.com/anothaDev/luci-theme-vantage.git /tmp/vantage
-rm -rf package/luci-theme-vantage package/luci-app-vantage package/luci-app-vantage-traffic
-cp -a /tmp/vantage/luci-theme-vantage /tmp/vantage/luci-app-vantage /tmp/vantage/luci-app-vantage-traffic package/
-chown -R openwrt:openwrt package/luci-theme-vantage package/luci-app-vantage package/luci-app-vantage-traffic
+rm -rf package/luci-theme-vantage package/luci-app-vantage package/luci-app-vantage-traffic package/luci-app-vantage-tailscale
+cp -a /tmp/vantage/luci-theme-vantage /tmp/vantage/luci-app-vantage /tmp/vantage/luci-app-vantage-traffic /tmp/vantage/luci-app-vantage-tailscale package/
+chown -R openwrt:openwrt package/luci-theme-vantage package/luci-app-vantage package/luci-app-vantage-traffic package/luci-app-vantage-tailscale
 ```
 
 上游 1.1.x 带来的变化：搜索（Ctrl+K 或 `/`）现在也能找到客户端（按名字、MAC、地址）、
@@ -624,7 +626,8 @@ sysctl、不起服务、不写配置文件，状态放在内存里的 `/var/run/
 仪表盘）这个分支**没有**收：它要在每个接入点上单独装，是部署选择而不是固件的一部分。
 
 **不想要它**：把 `.config` 里的 `CONFIG_PACKAGE_luci-theme-vantage` 与
-`CONFIG_PACKAGE_luci-app-vantage` 去掉（`make defconfig` 后再编译）即可；主题包的
+`CONFIG_PACKAGE_luci-app-vantage` 去掉（`make defconfig` 后再编译）即可；
+Tailscale 磁贴不要就把 `CONFIG_PACKAGE_luci-app-vantage-tailscale` 去掉；主题包的
 `postrm` 会把 LuCI 切回别的已注册主题，不会留下一指向不存在主题的配置。
 
 上游 1.2.3 带来的变化：老式（swconfig）交换机上 WAN 开着软件流量分载时，内核只把一部分
@@ -643,8 +646,10 @@ WAN 在交换机的 WAN 口上、该口没有别的 VLAN、驱动给字节计数
 
 上游 1.3.0 带来的变化：新增**可选**附加包 `luci-app-vantage-tailscale`（Tailscale 磁贴：
 状态、在线对端、健康告警数、DERP 区域、子网路由、在用的出口节点、在线设备的 IPv4/IPv6；
-只读，root 跑，向 tailscaled 只发一个请求、不转交登录链接与密钥）⇒ 这个分支**不收**
-（与 `luci-app-vantage-aps` 同理：附加包是部署选择，不是固件的一部分）。仪表盘新增
+只读，root 跑，向 tailscaled 只发一个请求、不转交登录链接与密钥）⇒ **这个分支收了**（1.3.0
+之后加进来的：`tailscale` 守护进程本来就在固件里，这个磁贴只读它的状态 ⇒ 白捡一个磁贴；
+`luci-app-vantage-aps` 仍然**不收**：那个要把别的路由 SSH 配对进来，是部署选择而不是固件
+的一部分）。仪表盘新增
 **UPnP 磁贴**（读 LuCI 自己的 UPnP 状态，列出设备通过 UPnP IGD / PCP / NAT-PMP 打开的
 IPv4 端口映射：设备名、协议与端口、客户端描述、剩余时间；我们镜像里没装 LuCI 的 UPnP
 应用 ⇒ 这块会说「现在没有 IPv4 端口映射」，不影响其它磁贴）。**网络通向自己的端口**，
