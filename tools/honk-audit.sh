@@ -134,131 +134,131 @@ else
 	ok "the LuCI page has no call left to the removed geodata card"
 fi
 [ -f "$TREE/package/luci-app-honk/root/usr/share/luci-app-honk/update-geo.sh" ] && bad "the LuCI geodata module is back (it fights the panel)" || ok "the LuCI geodata module is gone (the panel owns the updates)"
-	# The panel's geodata update replaces the loaded file only when the new file
-	# has every category the configuration uses; the core refuses the file with
-	# asset_validation_failed and keeps the old one. A category the source does
-	# not have therefore breaks every update, while the runtime only warns that
-	# the rule never matches. So the codes the configuration names must exist in
-	# the sources the panel offers.
-	if [ "$QUICK" = "1" ]; then
-		printf '        the geodata sources were not checked (--quick)\n'
-	else
-		python3 - "$TREE" "$WORK" <<'PY' > "$WORK/geocodes.log" 2>&1
-	import glob, io, os, re, sys, urllib.request
+# The panel's geodata update replaces the loaded file only when the new file
+# has every category the configuration uses; the core refuses the file with
+# asset_validation_failed and keeps the old one. A category the source does
+# not have therefore breaks every update, while the runtime only warns that
+# the rule never matches. So the codes the configuration names must exist in
+# the sources the panel offers.
+if [ "$QUICK" = "1" ]; then
+	printf '        the geodata sources were not checked (--quick)\n'
+else
+	python3 - "$TREE" "$WORK" <<'PY' > "$WORK/geocodes.log" 2>&1
+import glob, io, os, re, sys, urllib.request
 
-	tree, work = sys.argv[1], sys.argv[2]
-	text = io.open(os.path.join(tree, "package/honk/files/config.dae"), encoding="utf-8").read()
+tree, work = sys.argv[1], sys.argv[2]
+text = io.open(os.path.join(tree, "package/honk/files/config.dae"), encoding="utf-8").read()
 
-	def base(code):
-	    return code.split("@", 1)[0].strip().lower()
+def base(code):
+    return code.split("@", 1)[0].strip().lower()
 
-	geo = sorted(set(base(c) for c in re.findall(r"geosite:\s*([A-Za-z0-9_@!\-]+)", text)))
-	ips = sorted(set(base(c) for c in re.findall(r"geoip:\s*([A-Za-z0-9_@!\-]+)", text)))
-	# The core keeps its own list for geoip:private, so it never needs the file.
-	ips = [code for code in ips if code != "private"]
-	print("        the config names %d geosite and %d geoip codes" % (len(geo), len(ips)))
+geo = sorted(set(base(c) for c in re.findall(r"geosite:\s*([A-Za-z0-9_@!\-]+)", text)))
+ips = sorted(set(base(c) for c in re.findall(r"geoip:\s*([A-Za-z0-9_@!\-]+)", text)))
+# The core keeps its own list for geoip:private, so it never needs the file.
+ips = [code for code in ips if code != "private"]
+print("        the config names %d geosite and %d geoip codes" % (len(geo), len(ips)))
 
-	def varint(buf, i):
-	    out = 0; shift = 0
-	    while True:
-	        byte = buf[i]; i += 1
-	        out |= (byte & 0x7F) << shift
-	        if not byte & 0x80:
-	            return out, i
-	        shift += 7
+def varint(buf, i):
+    out = 0; shift = 0
+    while True:
+        byte = buf[i]; i += 1
+        out |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return out, i
+        shift += 7
 
-	def fields(buf):
-	    i = 0; out = []
-	    while i < len(buf):
-	        try:
-	            key, i = varint(buf, i)
-	        except IndexError:
-	            break
-	        number, wire = key >> 3, key & 7
-	        try:
-	            if wire == 0:
-	                value, i = varint(buf, i); out.append((number, 0, value))
-	            elif wire == 2:
-	                size, i = varint(buf, i); out.append((number, 2, buf[i:i+size])); i += size
-	            elif wire == 5:
-	                out.append((number, 5, buf[i:i+4])); i += 4
-	            elif wire == 1:
-	                out.append((number, 1, buf[i:i+8])); i += 8
-	            else:
-	                break
-	        except IndexError:
-	            break
-	    return out
+def fields(buf):
+    i = 0; out = []
+    while i < len(buf):
+        try:
+            key, i = varint(buf, i)
+        except IndexError:
+            break
+        number, wire = key >> 3, key & 7
+        try:
+            if wire == 0:
+                value, i = varint(buf, i); out.append((number, 0, value))
+            elif wire == 2:
+                size, i = varint(buf, i); out.append((number, 2, buf[i:i+size])); i += size
+            elif wire == 5:
+                out.append((number, 5, buf[i:i+4])); i += 4
+            elif wire == 1:
+                out.append((number, 1, buf[i:i+8])); i += 8
+            else:
+                break
+        except IndexError:
+            break
+    return out
 
-	def codes_of(path):
-	    """The category names of a v2ray .dat: the map keys, lowercased."""
-	    buf = io.open(path, "rb").read()
-	    out = set()
-	    for number, wire, value in fields(buf):
-	        if number != 1 or wire != 2:
-	            continue
-	        for inner, inner_wire, inner_value in fields(value):
-	            if inner == 1 and inner_wire == 2:
-	                out.add(inner_value.decode("utf-8", "replace").lower())
-	    return out
+def codes_of(path):
+    """The category names of a v2ray .dat: the map keys, lowercased."""
+    buf = io.open(path, "rb").read()
+    out = set()
+    for number, wire, value in fields(buf):
+        if number != 1 or wire != 2:
+            continue
+        for inner, inner_wire, inner_value in fields(value):
+            if inner == 1 and inner_wire == 2:
+                out.add(inner_value.decode("utf-8", "replace").lower())
+    return out
 
-	def fetch(url, dest):
-	    if os.path.exists(dest) and os.path.getsize(dest) > 100000:
-	        return dest
-	    try:
-	        with urllib.request.urlopen(url, timeout=180) as response:
-	            data = response.read()
-	        if len(data) < 100000:
-	            return None
-	        io.open(dest, "wb").write(data)
-	        return dest
-	    except Exception:
-	        return None
+def fetch(url, dest):
+    if os.path.exists(dest) and os.path.getsize(dest) > 100000:
+        return dest
+    try:
+        with urllib.request.urlopen(url, timeout=180) as response:
+            data = response.read()
+        if len(data) < 100000:
+            return None
+        io.open(dest, "wb").write(data)
+        return dest
+    except Exception:
+        return None
 
-	SOURCES = [
-	    ("the core's default source", "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release"),
-	    ("the source the panel offers too", "https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release"),
-	]
+SOURCES = [
+    ("the core's default source", "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release"),
+    ("the source the panel offers too", "https://fastly.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release"),
+]
 
-	for label, url in SOURCES:
-	    home = os.path.join(work, "geo", url.rstrip("/").split("/")[-2])
-	    os.makedirs(home, exist_ok=True)
-	    site = fetch(url + "/geosite.dat", os.path.join(home, "geosite.dat"))
-	    ip = fetch(url + "/geoip.dat", os.path.join(home, "geoip.dat"))
-	    if not site or not ip:
-	        print("WARN %s: the assets could not be downloaded, the codes were not checked" % label)
-	        continue
-	    missing_geo = [code for code in geo if code not in codes_of(site)]
-	    missing_ip = [code for code in ips if code not in codes_of(ip)]
-	    if missing_geo or missing_ip:
-	        print("FAIL %s lacks the codes the config uses (geosite: %s; geoip: %s) -- every panel geodata update fails with asset_validation_failed" % (
-	            label, ", ".join(missing_geo) or "-", ", ".join(missing_ip) or "-"))
-	    else:
-	        print("OK %s has every code the config uses" % label)
+for label, url in SOURCES:
+    home = os.path.join(work, "geo", url.rstrip("/").split("/")[-2])
+    os.makedirs(home, exist_ok=True)
+    site = fetch(url + "/geosite.dat", os.path.join(home, "geosite.dat"))
+    ip = fetch(url + "/geoip.dat", os.path.join(home, "geoip.dat"))
+    if not site or not ip:
+        print("WARN %s: the assets could not be downloaded, the codes were not checked" % label)
+        continue
+    missing_geo = [code for code in geo if code not in codes_of(site)]
+    missing_ip = [code for code in ips if code not in codes_of(ip)]
+    if missing_geo or missing_ip:
+        print("FAIL %s lacks the codes the config uses (geosite: %s; geoip: %s) -- every panel geodata update fails with asset_validation_failed" % (
+            label, ", ".join(missing_geo) or "-", ", ".join(missing_ip) or "-"))
+    else:
+        print("OK %s has every code the config uses" % label)
 
-	# The seed is the file the router loads before the first update. A code it
-	# lacks is a rule that matches nothing until an update lands, which the core
-	# reports as "geosite code expanded to zero matchers".
-	seeds = glob.glob(os.path.join(tree, "build_dir", "target-*", "root-rockchip", "usr", "share", "v2ray", "geosite.dat"))
-	if seeds:
-	    missing = [code for code in geo if code not in codes_of(seeds[0])]
-	    if missing:
-	        print("        the seed lacks %d of the codes (%s): those rules match nothing until the first update" % (
-	            len(missing), ", ".join(missing)))
-	    else:
-	        print("        the seed has every code the config uses")
-	else:
-	    print("        the seed was not found (no build tree), it was not checked")
+# The seed is the file the router loads before the first update. A code it
+# lacks is a rule that matches nothing until an update lands, which the core
+# reports as "geosite code expanded to zero matchers".
+seeds = glob.glob(os.path.join(tree, "build_dir", "target-*", "root-rockchip", "usr", "share", "v2ray", "geosite.dat"))
+if seeds:
+    missing = [code for code in geo if code not in codes_of(seeds[0])]
+    if missing:
+        print("        the seed lacks %d of the codes (%s): those rules match nothing until the first update" % (
+            len(missing), ", ".join(missing)))
+    else:
+        print("        the seed has every code the config uses")
+else:
+    print("        the seed was not found (no build tree), it was not checked")
 PY
-		while IFS= read -r _geo_line; do
-			case "$_geo_line" in
-				OK\ *)   ok "${_geo_line#OK }" ;;
-				WARN\ *) warn "${_geo_line#WARN }" ;;
-				FAIL\ *) bad "${_geo_line#FAIL }" ;;
-				*)       printf '  %s\n' "$_geo_line" ;;
-			esac
-		done < "$WORK/geocodes.log"
-	fi
+	while IFS= read -r _geo_line; do
+		case "$_geo_line" in
+			OK\ *)   ok "${_geo_line#OK }" ;;
+			WARN\ *) warn "${_geo_line#WARN }" ;;
+			FAIL\ *) bad "${_geo_line#FAIL }" ;;
+			*)       printf '  %s\n' "$_geo_line" ;;
+		esac
+	done < "$WORK/geocodes.log"
+fi
 grep -q 'store' "$TREE/package/honk/files/90-honk-boot" && ok "the db store mode default is kept" || warn "no store default in 90-honk-boot"
 
 head_ "5) the delta against the upstream (the whitelist)"
