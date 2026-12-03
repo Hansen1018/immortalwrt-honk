@@ -91,20 +91,6 @@ function getNetworkNames(networks) {
 	}).sort();
 }
 
-
-/* db 模式下核心把运行配置存在状态库里，LuCI 改的配置文件只有走 import 才进库，
-   而 import 要用管理员口令鉴权。这里让用户输一次口令完成授权。 */
-
-function storeModeText(status) {
-	if (!status || !status.store_mode)
-		return '';
-	if (!status.store_active || status.store_active === 'unknown')
-		return status.store_mode;
-	if (status.store_mode === status.store_active)
-		return status.store_mode;
-	return status.store_mode + ' \u2192 ' + status.store_active;
-}
-
 function metaItem(label, value) {
 	return E('span', { 'class': 'honk-meta-item' }, [
 		E('span', { 'class': 'honk-meta-label' }, label),
@@ -161,6 +147,18 @@ function restoreFields(root, values) {
 	});
 }
 
+/* db 模式下核心把运行配置存在状态库里，LuCI 改的配置文件只有走 import 才进库，
+   而 import 要用管理员口令鉴权。这里让用户输一次口令完成授权。 */
+
+function storeModeText(status) {
+	if (!status || !status.store_mode)
+		return '';
+	if (!status.store_active || status.store_active === 'unknown')
+		return status.store_mode;
+	if (status.store_mode === status.store_active)
+		return status.store_mode;
+	return status.store_mode + ' \u2192 ' + status.store_active;
+}
 return view.extend({
 	handleSave: null,
 	handleSaveApply: null,
@@ -180,14 +178,11 @@ return view.extend({
 		const page = E('div', { 'class': 'cbi-map honk-page' });
 		const statusArea = E('div');
 		const actionMessage = E('p', { 'class': 'honk-status-msg', 'role': 'status' }, '');
-		const setupArea = E('div');
 		let currentStatus = data.status;
 		/* 表单加载时的配置摘要；自动刷新后仍用它，避免拿新 SHA 提交旧表单值。 */
 		let formSnapshotSha = null;
 		let busy = false;
-		let setupBusy = false;
 		let settingsBusy = false;
-		let setupState = null;
 		const probeState = { open: false, running: false, rows: null, error: false };
 
 		function runConnectivityProbe() {
@@ -333,13 +328,6 @@ return view.extend({
 			if (status.store_active === 'file')
 				statusCard.appendChild(E('p', { 'class': 'alert-message', 'role': 'status' },
 					_('The core runs in file mode: the configuration import and the revision history are not available. Switch the store mode to the database in the settings.')));
-
-
-
-			if (status.admin_setup_required === '1')
-				statusCard.appendChild(E('p', { 'class': 'alert-message', 'role': 'status' },
-					_('The Doona panel asks you to create an administrator: the state database has no administrator record. Create it below to get the panel working again.')));
-
 			statusArea.appendChild(statusCard);
 			statusArea.appendChild(renderServiceSettings(status));
 
@@ -390,11 +378,7 @@ return view.extend({
 			const listenPortInput = E('input', { 'class': 'cbi-input-text', 'type': 'number', 'name': 'listen_port', 'id': 'honk-listen-port', 'min': '1', 'max': '65535', 'step': '1' });
 			listenPortInput.value = listenParts[1] || (status.listen_port ? String(status.listen_port) : '9527');
 
-			const storeSelect = E('select', { 'class': 'cbi-input-select', 'name': 'store', 'id': 'honk-store-mode' });
-	storeSelect.appendChild(E('option', { 'value': 'db' }, _('Database (the panel keeps the import and the revision history)')));
-	storeSelect.appendChild(E('option', { 'value': 'file' }, _('File (the configuration file is the only truth)')));
-	storeSelect.value = status.store_configured === 'file' ? 'file' : 'db';
-	const clashEnabledInput = E('input', { 'type': 'checkbox', 'name': 'clash_api_enabled', 'id': 'honk-clash-enabled' });
+			const clashEnabledInput = E('input', { 'type': 'checkbox', 'name': 'clash_api_enabled', 'id': 'honk-clash-enabled' });
 			clashEnabledInput.checked = status.clash_api_enabled === true;
 			const clashSwitch = honk.switchControl(clashEnabledInput);
 			const clashPortInput = E('input', { 'class': 'cbi-input-text', 'type': 'number', 'name': 'clash_api_port', 'id': 'honk-clash-port', 'min': '1', 'max': '65535', 'step': '1' });
@@ -421,7 +405,6 @@ return view.extend({
 				card.appendChild(E('p', { 'class': 'honk-note' }, _('This configuration is managed by the panel. Saving keeps the previous layout.')));
 			form.appendChild(field(_('LAN interface'), lanSelect));
 			form.appendChild(field(_('Listen port'), listenPortInput));
-			form.appendChild(field(_('Storage mode'), storeSelect));
 			form.appendChild(field(_('Enable Clash API'), clashSwitch));
 			form.appendChild(field(_('Clash API port'), clashPortInput));
 			form.appendChild(field(_('Clash API secret'), clashSecretInput,
@@ -460,7 +443,6 @@ return view.extend({
 					clash_api_port: clashPort,
 					clash_api_secret: secret,
 					clash_api_secret_mode: mode,
-					store: storeSelect.value,
 					expect_sha256: formSnapshotSha
 				}).then(honk.ensureOk).then(function(result) {
 					formSnapshotSha = null;
@@ -479,109 +461,11 @@ return view.extend({
 			return card;
 		}
 
-		function renderSetup(status) {
-			if (setupBusy)
-				return;
-			if (!status)
-				return;
-			const initialized = status.initialized === true;
-			/* 面板（Doona）问的是核心：状态库里没有管理员记录时它会要求「新建管理员」。
-			   升级固件后管理员记录可能没了，而 UCI 的 initialized 标记还在 ——
-			   两边就会说法不一。这里跟着核心的说法走：管理员没了就把建账号的表单显示出来。 */
-			const adminMissing = status.admin_setup_required === '1';
-			const setupStateKey = adminMissing ? 'admin' : (initialized ? 'done' : 'setup');
-			if (setupState === setupStateKey)
-				return;
-			setupState = setupStateKey;
-			const fields = captureFields(setupArea);
-			while (setupArea.firstChild)
-				setupArea.removeChild(setupArea.firstChild);
-
-			if (setupStateKey === 'done')
-				return;
-
-			const form = E('form', { 'class': 'honk-card' });
-			const username = E('input', { 'type': 'text', 'name': 'username', 'id': 'honk-init-username', 'autocomplete': 'username', 'required': true, 'class': 'cbi-input-text' });
-			const password = E('input', { 'type': 'password', 'name': 'password', 'id': 'honk-init-password', 'autocomplete': 'new-password', 'required': true, 'class': 'cbi-input-password' });
-			const message = E('p', { 'class': 'honk-status-msg', 'role': 'status' }, '');
-			const submit = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'submit' }, _('Initialize Honk'));
-			if (adminMissing) {
-				form.appendChild(E('h3', { 'class': 'honk-card-title' }, _('Create the administrator')));
-				form.appendChild(E('p', { 'class': 'honk-note' }, _('The Doona panel asks you to create an administrator: the state database has no administrator record (it is lost after a firmware update). Create it here and the panel works again.')));
-			} else {
-				form.appendChild(E('h3', { 'class': 'honk-card-title' }, _('Initial setup')));
-				form.appendChild(E('p', { 'class': 'honk-note' }, _('Create the Honk administrator account. The password is sent only for this request and is not saved by this page.')));
-			}
-			form.appendChild(E('p', { 'class': 'honk-note' }, _('Username: letters, digits, underscore, dot or hyphen (max 64 characters). Password: 8 to 128 characters.')));
-			form.appendChild(field(_('Username'), username));
-			form.appendChild(field(_('Password'), password));
-			form.appendChild(E('div', { 'class': 'cbi-page-actions' }, submit));
-			form.appendChild(message);
-			form.addEventListener('submit', function(ev) {
-				ev.preventDefault();
-				const user = username.value.trim();
-				const secret = password.value;
-				if (!user || !secret) {
-					message.textContent = _('Enter both a username and password.');
-					return;
-				}
-				/* 和后端 read_credentials 的规则保持一致，避免"看着合法却提交失败" */
-				if (!/^[A-Za-z0-9_.-]{1,64}$/.test(user)) {
-					message.textContent = _('Username may only contain letters, digits, underscore, dot or hyphen (max 64 characters).');
-					return;
-				}
-				/* 内核 auth.rs 规定密码 8–128 个字符（按 Unicode 码点计），这里先拦一道 */
-				const secretLength = Array.from(secret).length;
-				if (secretLength < 8 || secretLength > 128) {
-					message.textContent = _('The password must be between 8 and 128 characters.');
-					return;
-				}
-
-				submit.disabled = true;
-				setupBusy = true;
-				message.textContent = _('Initializing…');
-				honk.initialize(user, secret).then(honk.ensureOk).then(function(result) {
-					username.value = '';
-					password.value = '';
-					message.textContent = honk.resultMessage(result, _('Honk initialized.'));
-					return honk.status();
-				}).then(function(updatedStatus) {
-					setupBusy = false;
-					currentStatus = updatedStatus;
-					renderSetup(updatedStatus);
-					renderStatus(updatedStatus, null);
-				}).catch(function(error) {
-					password.value = '';
-					/* 以前这里把错误整个吞掉，用户只看到「初始化失败」。现在先给出
-					   具体错误码的中文说明，再顺手跑一遍系统检查，把缺什么列出来。 */
-					message.textContent = honk.errorMessage(error, _('Initialization failed.'));
-					/* 三态：查出问题 / 检查通过 / 检查根本没跑完。以前 check() 失败被当成"没问题"。 */
-					return honk.check().then(function(check) {
-						const issues = (check && Array.isArray(check.errors)) ? check.errors : [];
-						if (issues.length)
-							message.textContent += ' ' + _('System check: %s').format(issues.map(honk.statusIssue).join('; '));
-						else if (check && check.ok === true)
-							message.textContent += ' ' + _('The system check passed. If it keeps failing, check the core log under Maintenance → Logs and report the code above.');
-						else
-							message.textContent += ' ' + _('The system check did not finish. Retry, or check the core log under Maintenance → Logs.');
-					}, function() {
-						message.textContent += ' ' + _('The system check did not finish (interface timeout or error). Retry, or check the core log under Maintenance → Logs.');
-					});
-				}).finally(function() {
-					setupBusy = false;
-					submit.disabled = false;
-				});
-			});
-			setupArea.appendChild(form);
-			restoreFields(setupArea, fields);
-		}
-
 		function refresh() {
-			if (busy || setupBusy || settingsBusy)
+			if (busy || settingsBusy)
 				return Promise.resolve();
 			return honk.status().then(function(status) {
 				renderStatus(status, null);
-				renderSetup(status);
 			}).catch(function() {
 				renderStatus(null, true);
 			});
@@ -612,10 +496,7 @@ return view.extend({
 		]));
 		page.appendChild(statusArea);
 		page.appendChild(actionMessage);
-		page.appendChild(setupArea);
 		renderStatus(data.status, data.error);
-		if (data.status)
-			renderSetup(data.status);
 		poll.add(refresh, 5);
 		return page;
 	}
