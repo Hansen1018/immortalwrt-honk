@@ -102,7 +102,6 @@ else ok "no skipped hashes"; fi
 head_ "4) our local layer (must survive every upstream merge)"
 LOCAL_LIST="$TREE/tools/honk-audit-local-files.txt"
 for f in \
-  package/honk/files/geodata.sh \
   package/honk/files/control.sh \
   package/honk/files/90-honk-boot \
   package/honk/files/config.dae \
@@ -118,7 +117,9 @@ for f in \
   [ -f "$TREE/$f" ] && ok "$f" || bad "$f is missing"
 done
 grep -q '^PKG_LICENSE:=GPL-3.0-only' "$TREE/package/honk/Makefile" && ok "the GPL licensing is kept" || bad "the package license changed"
-grep -q 'geodata.sh' "$TREE/package/honk/Makefile" && ok "geodata.sh is installed by the package" || bad "geodata.sh is not installed"
+grep -q 'DAE_LOCATION_ASSET=$asset_dir' "$TREE/package/honk/files/honk.init" && ok "the core's asset directory is the writable data directory" || bad "the core's asset directory is not writable"
+grep -q 'geodata_files' "$TREE/package/honk/files/control.sh" && ok "the assets are seeded into the asset directory" || bad "the assets are not seeded"
+[ -f "$TREE/package/luci-app-honk/root/usr/share/luci-app-honk/update-geo.sh" ] && bad "the LuCI geodata module is back (it fights the panel)" || ok "the LuCI geodata module is gone (the panel owns the updates)"
 grep -q 'store' "$TREE/package/honk/files/90-honk-boot" && ok "the db store mode default is kept" || warn "no store default in 90-honk-boot"
 
 head_ "5) the delta against the upstream (the whitelist)"
@@ -283,7 +284,7 @@ if [ -d "$IMGDIR" ]; then
   if [ -f "$KD/vmlinux.elf" ]; then
     readelf -S "$KD/vmlinux.elf" 2>/dev/null | grep -q '\.BTF' && ok "the kernel still has the BTF section" || bad "the kernel lost its BTF section"
   fi
-  for f in /usr/share/honk/geodata.sh /usr/share/honk/control.sh; do
+  for f in /usr/share/honk/control.sh; do
     if find "$TREE/build_dir/target-aarch64_generic_musl" -path "*$f" 2>/dev/null | head -1 | grep -q .; then ok "the image carries $f"; else bad "the image is missing $f"; fi
   done
 else

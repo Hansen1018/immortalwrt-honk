@@ -6,7 +6,6 @@ honk/Makefile
 honk/files/90-honk-boot
 honk/files/config.dae
 honk/files/control.sh
-honk/files/geodata.sh
 honk/files/honk.config
 honk/files/honk.init
 honk/files/maintenance.sh
@@ -18,6 +17,7 @@ luci-app-honk/htdocs/luci-static/resources/view/honk/overview.js
 luci-app-honk/htdocs/luci-static/resources/view/honk/rpc.js
 luci-app-honk/po/zh-cn/honk.po
 luci-app-honk/root/usr/libexec/rpcd/honk
+luci-app-honk/root/usr/share/luci-app-honk/geo-cron.sh
 luci-app-honk/root/usr/share/luci-app-honk/refresh-index.sh
 luci-app-honk/root/usr/share/luci-app-honk/update-geo.sh
 luci-app-honk/root/usr/share/rpcd/acl.d/luci-app-honk.json

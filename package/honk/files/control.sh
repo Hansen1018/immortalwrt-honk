@@ -11,8 +11,6 @@ HONK_MAINT_CAP_FILE=$HONK_MAINT_DIR/capability
 . /lib/functions.sh
 . /usr/share/honk/lock.sh
 . /usr/share/honk/lifecycle.sh
-	# 地理数据的清单与来源在 geodata.sh 里（上游的 control.sh 没有这部分）。
-	. /usr/share/honk/geodata.sh
 	. /usr/share/honk/secrets.sh
 
 fail() {
@@ -339,6 +337,29 @@ maintenance_start_guard() {
 	fi
 }
 
+honk_geodata_strip() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	# 只认我们自己写的那个地址（Loyalsoldier）：别的写法是用户自己的配置。
+	# 两个地址都在、只写了 geosite、或者换了写法，都算我们写的那份，都去掉。
+	if grep -q 'Loyalsoldier' "$1"; then
+		awk '
+			# 这两行注释是跟着下载源一起写的，删段就一起删。
+			/^# 地理数据的下载源：与核心配置/ { next }
+			/^# 面板更新与 LuCI 更新拿到的字节一致/ { next }
+			/^assets \{$/ { skip = 1; next }
+			skip && /^\}$/ { skip = 0; drop_blank = 1; next }
+			skip { next }
+			# 段后面那个空行也一起去掉，文件才和新生成的那份一样。
+			drop_blank { drop_blank = 0; if ($0 == "") next }
+			{ print }
+		' "$1" > "$2" || return 1
+		grep -q 'Loyalsoldier' "$2" && return 1
+		return 0
+	fi
+	cp -p "$1" "$2" || return 1
+	return 0
+}
+
 lock_owner_invalid() {
 	[ -d "$HONK_LOCK_DIR" ] || return 1
 	lock_owner=$(cat "$HONK_LOCK_DIR/pid" 2>/dev/null)
@@ -365,48 +386,6 @@ lock_owner_invalid() {
 # 只读诊断：面板的「立即更新」能不能成，取决于下面这几件事。核心启动时把
 # 地理数据读成资产，资产在不在、读得出来吗，库里的下载源清单是哪几个地址，
 # 配置里有没有写死地址（写了就由它说了算），升级后核心有没有重起过。
-geodata_status() {
-	db=/etc/honk/state/honk.db
-	echo "== 数据目录里的文件 =="
-	for name in geosite geoip; do
-		target="/etc/honk/$name.dat"
-		if [ -L "$target" ]; then
-			echo "  $name.dat: 符号链接（核心拒绝在它旁边落盘，更新替换不了）-> $target"
-		elif [ -s "$target" ]; then
-			echo "  $name.dat: 正常（$(stat -c %s "$target" 2>/dev/null) 字节）"
-		elif [ -f "$target" ]; then
-			echo "  $name.dat: 空壳（0 字节，核心读不出分类，当没有这份资产）"
-		else
-			echo "  $name.dat: 没有（复制一次就有了：control.sh geodata-files）"
-		fi
-	done
-	echo "== 库里的下载源清单 =="
-	urls=$(sqlite3 "$db" 'SELECT record FROM geodata_settings WHERE id=1;' 2>/dev/null | grep -o 'https\?://[^"]*' | sort)
-	if [ -n "$urls" ]; then
-		printf '%s\n' "$urls" | sed 's/^/  /'
-	else
-		echo "  （空：核心就用它自己的内置列表）"
-	fi
-	echo "== 配置里写死的地址（写了就由它说了算） =="
-	pinned=$(grep -ho "geosite_download_url[^']*'[^']*'\|geoip_download_url[^']*'[^']*'" /etc/honk/config.dae /etc/honk/system.dae 2>/dev/null | head -4)
-	if [ -n "$pinned" ]; then
-		printf '%s\n' "$pinned" | sed 's/^/  /'
-	else
-		echo "  （没有）"
-	fi
-	echo "== 状态库 =="
-	if [ -f "$db" ]; then
-		echo "  修订数: $(sqlite3 "$db" 'SELECT count(*) FROM revision;' 2>/dev/null) | head: $(sqlite3 "$db" 'SELECT count(*) FROM head;' 2>/dev/null)"
-	else
-		echo "  （还没有状态库）"
-	fi
-	echo "== 核心 =="
-	if pidof honk-core >/dev/null 2>&1; then
-		echo "  在跑（资产是它启动时读进去的：改完文件要重起它才生效）"
-	else
-		echo "  没在跑"
-	fi
-}
 
 # 把地理数据的下载源列表写进状态库 —— 面板的「立即更新」用的就是这份。
 #
@@ -414,8 +393,8 @@ geodata_status() {
 # 最多四个（MAX_URLS=4），是面板写的那种补丁（from_config=false）：配置文件
 # 不写地址时它就一直留着，核心按顺序一个一个试。
 #
-# 写什么：一个来源的那一组镜像（见 geodata.sh）：默认是上游原版那一份
-# （MetaCubeX 的 raw 与 jsDelivr）。LuCI 的 update-geo.sh 用同一份列表、同一个
+# 写什么：一个来源的那一组镜像：默认是上游原版那一份
+# （MetaCubeX 的 raw 与 jsDelivr）。
 # 顺序。
 #
 # 为什么是一个来源而不是几个混在一起：面板的下拉按来源匹配（metacubex /
@@ -628,163 +607,22 @@ honk_db_mirror() {
 	echo '{"ok":true,"message":"config_mirrored"}'
 }
 
-geodata_sources() {
-	db=/etc/honk/state/honk.db
-	[ -f "$db" ] && [ ! -L "$db" ] || { echo '{"ok":true,"message":"state_database_absent"}'; return 0; }
-	# 核心在跑的时候不动它的库：它手里的清单是启动时读进去的，改了库也要等
-	# 下次启动才生效。
-	if [ "${HONK_GEODATA_FORCE:-0}" != 1 ] && [ -n "$(managed_core_pid 2>/dev/null)" ]; then
-		echo '{"ok":true,"message":"core_running"}'
-		return 0
-	fi
-	command -v sqlite3 >/dev/null 2>&1 || { echo '{"ok":false,"message":"sqlite_missing"}'; return 1; }
-	# 下载出口：不写。核心的直连出口用 global.bootstrap_resolver 解析下载目标
-	# 的域名（上游模板给的是 1.1.1.1:53 这样的公网解析器），在我们这边这条
-	# 路靠不住，所以出口交给路由规则或者用户在面板里选的那一份，库里存着的
-	# 也不动。
-	record=$(sqlite3 "$db" 'SELECT record FROM geodata_settings WHERE id=1;' 2>/dev/null)
-	# 库里留着的地址：我们写的那份混着两个来源（MetaCubeX + Loyalsoldier）要清掉
-	# —— 面板的下拉按来源匹配，混着它认不出来，会落回「自定义」把四个地址一
-	# 起塞进去；兜底时还可能换到另一份规则集（分类对不上，更新会被核心拒掉）。
-	# 清掉之后写默认那一份：一个来源，和软件包带的那两份文件同源。
-	urls=''
-	case "$record" in
-	*MetaCubeX*Loyalsoldier*|*Loyalsoldier*MetaCubeX*)
-		urls="$(geodata_default_list_json)"
-		;;
-	esac
-	# 我们不用的两种来源，改用默认那一份（核心自己的内置列表）：
-	#   精简版那份文件缺少规则用到的分类（apple-cn、category-* 等），核心更新时
-	#   会拒绝它（asset_validation_failed）并沿用当前的文件 —— 面板报的就是
-	#   「新的地理数据文件未通过校验：文件无法解析，或缺少规则使用的分类」；
-	#   v2fly 那个地址是 GitHub release 的下载链接，会 302 重定向，核心不跟随
-	#   重定向，下载必然失败（http_status_rejected）。
-	case "$record$(geodata_configured_url)" in
-	*-lite.dat*|*v2fly*|*domain-list-community*)
-		if [ -n "$urls" ]; then
-			logger -t honk "the stored geodata source cannot work with the core; the default list is used"
-		fi
-		urls="$(geodata_default_list_json)"
-		;;
-	esac
-	# 用户在 LuCI 里选过来源：写他选的那个来源的镜像组（面板的下拉才认得出是
-	# 哪个来源）。没选过就留着库里现在的 —— 面板里自己选的，或核心的内置列表。
-	if [ -z "$urls" ] && [ -n "$(geodata_configured_url)" ]; then
-		urls=$(printf '[{"urls":%s,"from_config":false},{"urls":%s,"from_config":false}]' \
-			"$(geodata_desired_list geosite | geodata_urls_json)" \
-			"$(geodata_desired_list geoip | geodata_urls_json)")
-	fi
-	# 库里留着的清单：如果它是我们认识的那个来源的镜像组，就换成那个来源现在的
-	# 镜像组（顺序变了：CDN 在前）。来源不变，面板的下拉还是认得出；换的只是镜像
-	# 的顺序与地址。设备上留着的还是旧顺序（raw 在前），raw 在墙内不通，面板的
-	# 「立即更新」于是卡在下载阶段。用户在面板里自己填的清单（认不出来的地址）
-	# 原样留着。
-	if [ -z "$urls" ]; then
-		urls=$(geodata_refreshed_urls_json "$db")
-	fi
-	# 下载的出口：核心按路由规则走时，出口就落在 proxy 组上，组里没有可用的节点
-	# 时更新停在 group_unavailable（面板报「无法更新」—— 那不是地址也不是网络
-	# 的问题）。给它自己的路：直连。核心只认它自己写出来的那个形状
-	# （{"download":{"route":{"route":"direct"}}}；组则是
-	# {"route":{"route":"group","group":"<名字>"}}）—— 别的形状会让核心把整份设置
-	# 都丢掉（stored geodata settings are unusable and ignored），于是它退回自己
-	# 内置的清单，第一个地址是 raw.githubusercontent.com，墙内不通。
-	# 用户在面板里选过的出口不动。
-	route=$(sqlite3 "$db" "SELECT json_extract(record, '\$.download.route.route') FROM geodata_settings WHERE id=1;" 2>/dev/null)
-	[ -n "$route" ] || route='{"route":{"route":"direct"}}'
-	# 要改的字段
-	sets=''
-	[ -n "$urls" ] && sets="'\$.urls', json('$urls')"
-	if [ -n "$sets" ]; then
-		sets="$sets, '\$.download', json('$route')"
-	else
-		sets="'\$.download', json('$route')"
-	fi
-	if ! sqlite3 "$db" "UPDATE geodata_settings SET record = json_set(CASE WHEN json_valid(record) THEN record ELSE '{}' END, $sets) WHERE id = 1;" >/dev/null 2>&1; then
-		echo '{"ok":false,"message":"sources_not_stored"}'
-		return 1
-	fi
-	if [ "$(sqlite3 "$db" 'SELECT count(*) FROM geodata_settings WHERE id=1;' 2>/dev/null)" != 1 ]; then
-		row="$(geodata_default_list_json)"
-		[ -n "$(geodata_configured_url)" ] && row="$urls"
-		if ! sqlite3 "$db" "INSERT OR REPLACE INTO geodata_settings (id, record) VALUES (1, json_object('urls', json('$row'), 'download', json('$route')));" >/dev/null 2>&1; then
-			echo '{"ok":false,"message":"sources_not_stored"}'
-			return 1
-		fi
-	fi
-	logger -t honk "the geodata sources are stored in the state db (one source)"
-	echo '{"ok":true,"message":"sources_stored"}'
-}
 
 # 这个文件要试的地址：用户在 LuCI 里选的那个来源（连同它的镜像），没选就用
 # 默认那一份（上游原版：MetaCubeX）。
-geodata_desired_list() {
-	honk_geodata_configured_list "$1"
-}
 
 # 默认那一份清单，写成核心存的那个 JSON 数组。
-geodata_default_list_json() {
-	printf '[{"urls":%s,"from_config":false},{"urls":%s,"from_config":false}]' \
-		"$(honk_geodata_sources geosite | geodata_urls_json)" \
-		"$(honk_geodata_sources geoip | geodata_urls_json)"
-}
 
 # 用户在 LuCI 里选过来源没有（有输出就是选过）。
-geodata_configured_url() {
-	command -v uci >/dev/null 2>&1 || return 0
-	uci -q get honk.main.geosite_url 2>/dev/null
-	uci -q get honk.main.geoip_url 2>/dev/null
-}
 
 # 把一个地址列表写成核心存的那个 JSON 数组。
-geodata_urls_json() {
-	awk 'BEGIN { printf "["; first = 1 } NF { if (!first) printf ","; printf "\"%s\"", $0; first = 0 } END { printf "]" }'
-}
 
 # 库里留着的清单换成它那个来源现在的镜像组（CDN 在前）。来源不变（面板的下拉还
 # 得认得出），换的只是镜像的顺序与地址。清单里的地址认不出来（用户自己在面板里
 # 填的）就原样留着。
-geodata_refreshed_urls_json() {
-	db=$1
-	first_geosite=$(sqlite3 "$db" "SELECT json_extract(record, '\$.urls[0].urls[0]') FROM geodata_settings WHERE id=1;" 2>/dev/null)
-	first_geoip=$(sqlite3 "$db" "SELECT json_extract(record, '\$.urls[1].urls[0]') FROM geodata_settings WHERE id=1;" 2>/dev/null)
-	stored_geosite=$(sqlite3 "$db" "SELECT json_extract(record, '\$.urls[0].urls') FROM geodata_settings WHERE id=1;" 2>/dev/null)
-	stored_geoip=$(sqlite3 "$db" "SELECT json_extract(record, '\$.urls[1].urls') FROM geodata_settings WHERE id=1;" 2>/dev/null)
-	geosite_group=$(geodata_group_of_list "$db" 0 geosite "$first_geosite")
-	geoip_group=$(geodata_group_of_list "$db" 1 geoip "$first_geoip")
-	# 那个来源的地址一行一个，写成核心存的那个数组（一行一个地址不能直接进 JSON）。
-	[ -n "$geosite_group" ] && geosite_group=$(printf '%s\n' "$geosite_group" | geodata_urls_json)
-	[ -n "$geoip_group" ] && geoip_group=$(printf '%s\n' "$geoip_group" | geodata_urls_json)
-	[ -n "$geosite_group" ] || geosite_group="$stored_geosite"
-	[ -n "$geoip_group" ] || geoip_group="$stored_geoip"
-	[ -n "$geosite_group" ] && [ -n "$geoip_group" ] || return 0
-	printf '[{"urls":%s,"from_config":false},{"urls":%s,"from_config":false}]' "$geosite_group" "$geoip_group"
-}
 
 # 库里那份清单（geosite 是 0，geoip 是 1）是不是我们认识的那个来源的镜像组：是
 # 就把那个来源现在的镜像组打印出来，不是就什么都不打印（库里那份原样留着）。
-geodata_group_of_list() {
-	db=$1
-	index=$2
-	kind=$3
-	first=$4
-	[ -n "$first" ] || return 0
-	entry=$(honk_geodata_source_of "$first" 2>/dev/null) || return 0
-	src=${entry%% *}
-	# 清单里的每个地址都得是同一个来源，才算我们的镜像组。
-	others=$(sqlite3 "$db" "SELECT j.value FROM json_each((SELECT record FROM geodata_settings WHERE id=1), '\$.urls') t, json_each(t.value, '\$.urls') j WHERE t.key = $index;" 2>/dev/null)
-	[ -n "$others" ] || return 0
-	for u in $others; do
-		e=$(honk_geodata_source_of "$u" 2>/dev/null) || return 0
-		[ "${e%% *}" = "$src" ] || return 0
-	done
-	case "$src" in
-	metacubex) honk_geodata_metacubex_sources "$kind" ;;
-	metacubex-lite) honk_geodata_lite_sources "$kind" ;;
-	loyalsoldier) honk_geodata_loyal_sources "$kind" ;;
-	*) return 0 ;;
-	esac
-}
 
 
 check_runtime_ports() {
@@ -960,10 +798,18 @@ prepare_runtime() {
 	chmod 0700 /etc/honk/state || return 1
 }
 
+# 核心加载的地理资产放在资产目录里（data_dir）：软件包自带的那份在只读分区
+# （squashfs）里，核心更新时要原地替换它，写不进去 —— 面板的「立即更新」就是这么
+# 失败的。资产目录可写又是持久的，核心把新文件写在这里，之后原地替换。
+geodata_asset_dir() {
+	asset_dir=$(sed -n "s/^[[:space:]]*data_dir:[[:space:]]*'\([^']*\)'.*/\1/p" /etc/honk/config.dae 2>/dev/null | head -n 1)
+	case "$asset_dir" in /*) ;; *) asset_dir=/etc/honk ;; esac
+	printf '%s' "$asset_dir"
+}
+
 geodata_files() {
 	# 资产要放在数据目录里（核心只在那里读它们）；数据目录从配置里取，不写死。
-	data_dir=$(sed -n "s/^[[:space:]]*data_dir:[[:space:]]*'\([^']*\)'.*/\1/p" /etc/honk/config.dae 2>/dev/null | head -n 1)
-	case "$data_dir" in /*) ;; *) data_dir=/etc/honk ;; esac
+	data_dir=$(geodata_asset_dir)
 	[ -d "$data_dir" ] || return 0
 	for name in geosite geoip; do
 		target="$data_dir/$name.dat"
@@ -2201,13 +2047,6 @@ case "$1" in
 	migrate)
 		migrate_geodata_assets
 		;;
-	geodata-sources)
-		# 核心在运行时改库也是安全的：核心的清单是启动时读进去的，调用方随后重启
-		# 它就生效（LuCI 的地理数据更新路径就是这么做的 —— 面板改过来源后，那份
-		# 清单的第一个地址是 raw.githubusercontent.com，墙内不通，核心下到的不是
-		# 合法的规则集，会被判成「未通过校验」）。
-		HONK_GEODATA_FORCE=1 geodata_sources
-		;;
 	sync-db)
 		sync_db "$2"
 		;;
@@ -2217,9 +2056,6 @@ case "$1" in
 	geodata-files)
 		geodata_files
 		echo '{"ok":true,"message":"geodata_files_ready"}'
-		;;
-	geodata-status)
-		geodata_status
 		;;
 	initialize)
 		initialize
@@ -2243,7 +2079,7 @@ case "$1" in
 		recover
 		;;
 	*)
-		echo "usage: $0 {check|diagnose|preflight|local-direct|local-direct-file|migrate|geodata-sources|strip-clash-api|geodata-files|geodata-status|initialize|settings|repair|detach|recover|write-system|panel-managed}" >&2
+		echo "usage: $0 {check|diagnose|preflight|local-direct|local-direct-file|migrate|strip-clash-api|geodata-filesinitialize|settings|repair|detach|recover|write-system|panel-managed}" >&2
 		exit 2
 		;;
 esac
