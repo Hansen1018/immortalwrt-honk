@@ -737,3 +737,22 @@ cron `honk-update-audit` 每天跑一遍，**只在不干净时播报**（上游
 
 刷完固件记得清 LuCI 缓存：浏览器硬刷新（Ctrl+Shift+R），或
 `rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/*`。
+
+
+### 配置引用的地理分类必须真的存在（面板更新的硬条件）
+
+核心在替换地理数据前会检查「新文件是否包含配置用到的每个分类」，缺一个就
+`asset_validation_failed`、旧文件保留 ⇒ **面板的「立即更新」永远失败**。
+而运行期只留一句 `geosite code expanded to zero matchers; rule will never
+match code="xxx"` —— 那条规则本来就一直没生效，看着一切正常。
+
+踩过的坑：配置里写了 `domain(geosite: hostinger) -> direct`，而任何一份
+geosite 数据集（MetaCubeX 的 meta-rules-dat、v2ray-rules-dat）都**没有**
+`hostinger` 这个分类 ⇒ 面板更新连续失败。改成
+`domain(keyword: hostinger) -> direct`（关键字匹配，不产生分类要求）后，
+更新一次就成功了。
+
+所以 `tools/honk-audit.sh` 多了一条检查：配置里用到的每个 geosite/geoip 分类
+都必须在两个源（核心默认的 MetaCubeX、面板也提供的 v2ray-rules-dat）里存在，
+否则审查直接 FAIL —— 正是它本该在这次踩坑前就拦住我们。种子里缺的分类只提示
+（那条规则要等第一次成功更新后才生效）。
