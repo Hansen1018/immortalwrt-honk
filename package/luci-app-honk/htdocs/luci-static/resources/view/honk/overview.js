@@ -277,9 +277,7 @@ return view.extend({
 				'type': 'button',
 				'data-action': running ? 'stop' : 'start'
 			}, running ? _('Stop') : _('Start'));
-			toggle.disabled = busy || !status.initialized;
-			if (!status.initialized)
-				toggle.title = _('Finish the first setup first: Honk does not start without an administrator.');
+			toggle.disabled = busy;
 			toggle.addEventListener('click', function(ev) {
 				ev.preventDefault();
 				runAction(running ? 'stop' : 'start');
@@ -337,8 +335,6 @@ return view.extend({
 					_('The core runs in file mode: the configuration import and the revision history are not available. Switch the store mode to the database in the settings.')));
 
 
-			if (!status.initialized)
-				statusCard.appendChild(E('p', { 'class': 'honk-note', 'role': 'status' }, _('Not initialized yet. Finish the first setup below, then Honk can be started.')));
 
 			if (status.admin_setup_required === '1')
 				statusCard.appendChild(E('p', { 'class': 'alert-message', 'role': 'status' },

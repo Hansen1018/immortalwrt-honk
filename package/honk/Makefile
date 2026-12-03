@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=honk
-PKG_VERSION:=2026.11.30
+PKG_VERSION:=2026.12.03
 PKG_RELEASE:=1
 
 # Pinned honk-core revision (upstream daeuniverse/honk main), cross-compiled by
@@ -67,7 +67,7 @@ define Package/honk
   # 不直接依赖 libubox：包名带 ABI 日期戳，会锁死固件；脚本只用 jshn 提供的 jshn.sh。
   # 不绑 @KERNEL_DEBUG_INFO_BTF：固件没编 BTF 时还有 vmlinux-btf 包这条活路，
   # 绑上去会让官方 OpenWrt 直接装不了，启动时由控制脚本给出明确报错。
-    DEPENDS:=@(x86_64||aarch64||arm) +ca-bundle +ip-full +ubus +kmod-sched-core +kmod-sched-bpf +kmod-veth +kmod-nft-queue +curl +jsonfilter +jshn +sqlite3-cli +usign +coreutils-stat +v2ray-geoip +v2ray-geosite
+  DEPENDS:=@(x86_64||aarch64||arm) +ca-bundle +ip-full +ubus +kmod-sched-core +kmod-sched-bpf +kmod-veth +kmod-nft-queue +curl +jsonfilter +jshn +sqlite3-cli +usign +coreutils-stat +v2ray-geoip +v2ray-geosite
 endef
 
 define Package/honk/description
@@ -81,73 +81,6 @@ define Package/honk/conffiles
 /etc/honk/system.dae
 /etc/honk/manual-config.dae
 /etc/honk/managed-config.dae
-endef
-
-define Package/honk/preinst
-#!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] && exit 0
-P=/etc/.honk-preupgrade
-if [ -e "$$P/pending" ] || [ -L "$$P/pending" ]; then
-	[ -f "$$P/pending" ] && [ ! -L "$$P/pending" ] || exit 1
-	rm -f "$$P/pending" || exit 1
-fi
-[ "$$PKG_UPGRADE" = 1 ] || exit 0
-[ -f /etc/honk/config.dae ] && [ ! -L /etc/honk/config.dae ] || exit 0
-mkdir -p "$$P" && chmod 0700 "$$P" || exit 1
-apk_txnid=
-if [ -f /lib/apk/db/installed ] && [ -r "/proc/$$PPID/stat" ]; then
-	bid=$$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-	rest=$$(sed 's/^[0-9]* (.*) //' "/proc/$$PPID/stat" 2>/dev/null)
-	st=$$(printf '%s\n' "$$rest" | awk '{print $$20}')
-	case "$$bid" in ''|*[!0-9a-f-]*) bid= ;; esac
-	case "$$st" in ''|*[!0-9]*) st= ;; esac
-	[ -n "$$bid" ] && [ -n "$$st" ] && apk_txnid="$$bid:$$PPID:$$st"
-fi
-nonce=$$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
-case "$$nonce" in ''|*[!0-9a-f]*) exit 1 ;; esac
-[ "$${#nonce}" -eq 32 ] || exit 1
-d="$$P/txn-$$nonce"
-mkdir -m 0700 "$$d" || exit 1
-csha=$$(sha256sum /etc/honk/config.dae 2>/dev/null | awk '{print $$1}')
-[ -n "$$csha" ] || { rm -rf "$$d"; exit 1; }
-cp -p /etc/honk/config.dae "$$d/config.dae" || { rm -rf "$$d"; exit 1; }
-[ "$$(sha256sum "$$d/config.dae" 2>/dev/null | awk '{print $$1}')" = "$$csha" ] || { rm -rf "$$d"; exit 1; }
-ssha=absent
-if [ -f /etc/honk/system.dae ] && [ ! -L /etc/honk/system.dae ]; then
-	ssha=$$(sha256sum /etc/honk/system.dae 2>/dev/null | awk '{print $$1}')
-	[ -n "$$ssha" ] || { rm -rf "$$d"; exit 1; }
-	cp -p /etc/honk/system.dae "$$d/system.dae" || { rm -rf "$$d"; exit 1; }
-	[ "$$(sha256sum "$$d/system.dae" 2>/dev/null | awk '{print $$1}')" = "$$ssha" ] || { rm -rf "$$d"; exit 1; }
-fi
-{
-	echo "format=1"
-	echo "nonce=$$nonce"
-	echo "config_sha256=$$csha"
-	echo "system_sha256=$$ssha"
-	echo "saved_at=$$(date +%s)"
-	echo "apk_txnid=$$apk_txnid"
-	echo "state=ready"
-} > "$$d/manifest" || { rm -rf "$$d"; exit 1; }
-chmod 0600 "$$d/manifest" 2>/dev/null
-tmp="$$P/.pending.$$nonce"
-printf '%s\n' "$$nonce" > "$$tmp" || { rm -rf "$$d"; exit 1; }
-chmod 0600 "$$tmp" 2>/dev/null
-mv -f "$$tmp" "$$P/pending" || { rm -rf "$$d"; exit 1; }
-exit 0
-endef
-
-# 只在无核心、当前是本包模板、关联文件未变且身份匹配时写回。
-define Package/honk/postinst
-#!/bin/sh
-[ -n "$${IPKG_INSTROOT}" ] && exit 0
-# 升级前的那份配置在装好后写回（装包脚本在 default_postinst 的 start 之前跑）。
-. /usr/share/honk/preupgrade-restore.sh
-# apk 升级不会重启服务：核心还拿着旧的资产目录（只读分区里那份）和旧的
-# 下载源清单，面板的「立即更新」于是还是停在替换阶段。核心在跑就重启一次：
-# 启动流程会把准备重跑一遍（补地理数据文件、写下载源清单），新的
-# 配置与可写的资产目录随即可用。刷固件本来就会重启，这条只管 apk 这条路。
-pidof honk-core >/dev/null 2>&1 && /etc/init.d/honk restart >/dev/null 2>&1 || :
-exit 0
 endef
 
 define Build/Prepare
@@ -204,7 +137,80 @@ define Package/honk/install
 	$(INSTALL_BIN) $(CURDIR)/files/log-level-filter.sh $(1)/usr/share/honk/log-level-filter.sh
 	$(INSTALL_DATA) $(CURDIR)/files/log-lines.sh $(1)/usr/share/honk/log-lines.sh
 	$(INSTALL_DATA) $(CURDIR)/files/preupgrade-restore.sh $(1)/usr/share/honk/preupgrade-restore.sh
-	$(if $(CONFIG_USE_APK),$(INSTALL_DIR) $(1)/usr/lib/opkg/info && printf '[ -n "$$$${IPKG_INSTROOT}" ] && exit 0\n. /usr/share/honk/preupgrade-restore.sh\n' > $(1)/usr/lib/opkg/info/honk.postinst-pkg && chmod 0644 $(1)/usr/lib/opkg/info/honk.postinst-pkg)
+	$(if $(CONFIG_USE_APK),$(INSTALL_DIR) $(1)/usr/lib/opkg/info && printf '[ -n "$$$${IPKG_INSTROOT}" ] && exit 0\n. /usr/share/honk/preupgrade-restore.sh\n/etc/init.d/honk enable >/dev/null 2>&1 || true\n' > $(1)/usr/lib/opkg/info/honk.postinst-pkg && chmod 0644 $(1)/usr/lib/opkg/info/honk.postinst-pkg)
 endef
+
+# pre 在解包前执行，新包脚本尚未落盘，逻辑必须内联。
+define Package/honk/preinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+P=/etc/.honk-preupgrade
+if [ -e "$$P/pending" ] || [ -L "$$P/pending" ]; then
+	[ -f "$$P/pending" ] && [ ! -L "$$P/pending" ] || exit 1
+	rm -f "$$P/pending" || exit 1
+fi
+[ "$$PKG_UPGRADE" = 1 ] || exit 0
+[ -f /etc/honk/config.dae ] && [ ! -L /etc/honk/config.dae ] || exit 0
+mkdir -p "$$P" && chmod 0700 "$$P" || exit 1
+apk_txnid=
+if [ -f /lib/apk/db/installed ] && [ -r "/proc/$$PPID/stat" ]; then
+	bid=$$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+	rest=$$(sed 's/^[0-9]* (.*) //' "/proc/$$PPID/stat" 2>/dev/null)
+	st=$$(printf '%s\n' "$$rest" | awk '{print $$20}')
+	case "$$bid" in ''|*[!0-9a-f-]*) bid= ;; esac
+	case "$$st" in ''|*[!0-9]*) st= ;; esac
+	[ -n "$$bid" ] && [ -n "$$st" ] && apk_txnid="$$bid:$$PPID:$$st"
+fi
+nonce=$$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
+case "$$nonce" in ''|*[!0-9a-f]*) exit 1 ;; esac
+[ "$${#nonce}" -eq 32 ] || exit 1
+d="$$P/txn-$$nonce"
+mkdir -m 0700 "$$d" || exit 1
+csha=$$(sha256sum /etc/honk/config.dae 2>/dev/null | awk '{print $$1}')
+[ -n "$$csha" ] || { rm -rf "$$d"; exit 1; }
+cp -p /etc/honk/config.dae "$$d/config.dae" || { rm -rf "$$d"; exit 1; }
+[ "$$(sha256sum "$$d/config.dae" 2>/dev/null | awk '{print $$1}')" = "$$csha" ] || { rm -rf "$$d"; exit 1; }
+ssha=absent
+if [ -f /etc/honk/system.dae ] && [ ! -L /etc/honk/system.dae ]; then
+	ssha=$$(sha256sum /etc/honk/system.dae 2>/dev/null | awk '{print $$1}')
+	[ -n "$$ssha" ] || { rm -rf "$$d"; exit 1; }
+	cp -p /etc/honk/system.dae "$$d/system.dae" || { rm -rf "$$d"; exit 1; }
+	[ "$$(sha256sum "$$d/system.dae" 2>/dev/null | awk '{print $$1}')" = "$$ssha" ] || { rm -rf "$$d"; exit 1; }
+fi
+{
+	echo "format=1"
+	echo "nonce=$$nonce"
+	echo "config_sha256=$$csha"
+	echo "system_sha256=$$ssha"
+	echo "saved_at=$$(date +%s)"
+	echo "apk_txnid=$$apk_txnid"
+	echo "state=ready"
+} > "$$d/manifest" || { rm -rf "$$d"; exit 1; }
+chmod 0600 "$$d/manifest" 2>/dev/null
+tmp="$$P/.pending.$$nonce"
+printf '%s\n' "$$nonce" > "$$tmp" || { rm -rf "$$d"; exit 1; }
+chmod 0600 "$$tmp" 2>/dev/null
+mv -f "$$tmp" "$$P/pending" || { rm -rf "$$d"; exit 1; }
+exit 0
+endef
+
+# 只在无核心、当前是本包模板、关联文件未变且身份匹配时写回。
+ifeq ($(CONFIG_USE_APK),)
+# IPK：opkg 原生把本段落成 postinst-pkg，default_postinst 在 start 前 source。
+define Package/honk/postinst
+#!/bin/sh
+[ -n "$${IPKG_INSTROOT}" ] && exit 0
+# 升级前的那份配置在装好后写回（装包脚本在 default_postinst 的 start 之前跑）。
+. /usr/share/honk/preupgrade-restore.sh
+# 上游新增：装完就把服务设为开机自启（他们去掉了「必须先初始化」的门槛）。
+/etc/init.d/honk enable >/dev/null 2>&1 || true
+# apk 升级不会重启服务：核心还拿着旧的资产目录（只读分区里那份）和旧的
+# 下载源清单，面板的「立即更新」于是还是停在替换阶段。核心在跑就重启一次：
+# 启动流程会把准备重跑一遍（补地理数据文件、写下载源清单），新的
+# 配置与可写的资产目录随即可用。刷固件本来就会重启，这条只管 apk 这条路。
+pidof honk-core >/dev/null 2>&1 && /etc/init.d/honk restart >/dev/null 2>&1 || :
+exit 0
+endef
+endif
 
 $(eval $(call BuildPackage,honk))
