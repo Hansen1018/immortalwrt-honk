@@ -119,6 +119,20 @@ done
 grep -q '^PKG_LICENSE:=GPL-3.0-only' "$TREE/package/honk/Makefile" && ok "the GPL licensing is kept" || bad "the package license changed"
 grep -q 'DAE_LOCATION_ASSET=$asset_dir' "$TREE/package/honk/files/honk.init" && ok "the core's asset directory is the writable data directory" || bad "the core's asset directory is not writable"
 grep -q 'geodata_files' "$TREE/package/honk/files/control.sh" && ok "the assets are seeded into the asset directory" || bad "the assets are not seeded"
+# The geodata card used to live in the LuCI page. Removing it can leave a call
+# behind, and the page then dies with a ReferenceError at runtime (node --check
+# only parses). So the names that card defined must not be referenced any more.
+_geo_dangling=""
+for _n in refreshData probeFile dataBody dataSection updateGeo geoField geoSettings GEO_PRESETS DATA_PATHS UPDATE_GEO GEO_CRON; do
+	if grep -rqs -- "$_n" "$TREE/package/luci-app-honk/htdocs"; then
+		_geo_dangling="$_geo_dangling $_n"
+	fi
+done
+if [ -n "$_geo_dangling" ]; then
+	bad "the LuCI page still calls the removed geodata card:$_geo_dangling"
+else
+	ok "the LuCI page has no call left to the removed geodata card"
+fi
 [ -f "$TREE/package/luci-app-honk/root/usr/share/luci-app-honk/update-geo.sh" ] && bad "the LuCI geodata module is back (it fights the panel)" || ok "the LuCI geodata module is gone (the panel owns the updates)"
 grep -q 'store' "$TREE/package/honk/files/90-honk-boot" && ok "the db store mode default is kept" || warn "no store default in 90-honk-boot"
 
