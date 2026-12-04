@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=honk
-PKG_VERSION:=2026.12.04.1
+PKG_VERSION:=2026.12.04.3
 PKG_RELEASE:=1
 
 # Pinned honk-core revision (upstream daeuniverse/honk main), cross-compiled by
@@ -138,7 +138,7 @@ define Package/honk/install
 	$(INSTALL_BIN) $(CURDIR)/files/log-level-filter.sh $(1)/usr/share/honk/log-level-filter.sh
 	$(INSTALL_DATA) $(CURDIR)/files/log-lines.sh $(1)/usr/share/honk/log-lines.sh
 	$(INSTALL_DATA) $(CURDIR)/files/preupgrade-restore.sh $(1)/usr/share/honk/preupgrade-restore.sh
-	$(if $(CONFIG_USE_APK),$(INSTALL_DIR) $(1)/usr/lib/opkg/info && printf '[ -n "$$$${IPKG_INSTROOT}" ] && exit 0\n. /usr/share/honk/preupgrade-restore.sh\n/etc/init.d/honk enable >/dev/null 2>&1 || true\n' > $(1)/usr/lib/opkg/info/honk.postinst-pkg && chmod 0644 $(1)/usr/lib/opkg/info/honk.postinst-pkg)
+	$(if $(CONFIG_USE_APK),$(INSTALL_DIR) $(1)/usr/lib/opkg/info && printf '[ -n "$$$${IPKG_INSTROOT}" ] && exit 0\n( . /usr/share/honk/preupgrade-restore.sh )\n/etc/init.d/honk enable >/dev/null 2>&1 || true\n' > $(1)/usr/lib/opkg/info/honk.postinst-pkg && chmod 0644 $(1)/usr/lib/opkg/info/honk.postinst-pkg)
 endef
 
 # pre 在解包前执行，新包脚本尚未落盘，逻辑必须内联。
@@ -202,7 +202,7 @@ define Package/honk/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 # 升级前的那份配置在装好后写回（装包脚本在 default_postinst 的 start 之前跑）。
-. /usr/share/honk/preupgrade-restore.sh
+( . /usr/share/honk/preupgrade-restore.sh )
 # 上游新增：装完就把服务设为开机自启（他们去掉了「必须先初始化」的门槛）。
 /etc/init.d/honk enable >/dev/null 2>&1 || true
 # apk 升级不会重启服务：核心还拿着旧的资产目录（只读分区里那份）和旧的
