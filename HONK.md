@@ -63,7 +63,7 @@ Side effects of the change:
 包的版本号与上游 [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk) 的发布
 保持一致，**两个包各跟各的版本号**：上游每份发布都带一份 `release-manifest.json`，
 里面的 `honk_version` 与 `luci_version` 是分开的 —— 哪个包的内容变了，就只给它升
-版本，另一个不动。现在这里是 `honk` `2026.12.03-r1` 与 `luci-app-honk` `2026.12.03-r1`
+版本，另一个不动。现在这里是 `honk` `2026.12.04.1-r1` 与 `luci-app-honk` `2026.12.04.2-r1`
 （这一版上游**两个包都升了**：核心的 pin 仍是 `f7415d0a`（没动），`honk` 包从 `2026.11.30-r1`
 升到 `2026.12.03-r1`，面板从 `2026.12.01.1-r1` 升到 `2026.12.03-r1`，面板的 Doona 仍是
 `776d7f2b`（`0.1.0-rc.8`）⇒ 核心归档与 Doona 归档都还是原来那一份，所以三个
@@ -756,3 +756,27 @@ geosite 数据集（MetaCubeX 的 meta-rules-dat、v2ray-rules-dat）都**没有
 都必须在两个源（核心默认的 MetaCubeX、面板也提供的 v2ray-rules-dat）里存在，
 否则审查直接 FAIL —— 正是它本该在这次踩坑前就拦住我们。种子里缺的分类只提示
 （那条规则要等第一次成功更新后才生效）。
+
+## 上游 v2026.12.04.2：探针走 honk DNS、地理数据由面板接管
+
+上游从 v2026.12.03 到 v2026.12.04.2 共四个提交（`9547c07`、`e692038`、`53265f2`、`c0e7bbe`），
+**核心二进制与 Doona 归档都没变**（同一个 pin、同一个 hash），变的是仓库自己的脚本与 LuCI：
+
+- 连通性探针改成先向 honk 的 DNS 要地址（`dns.bind` 优先，否则问公网解析器 —— honk 的透明
+  53 端口会按配置的路由回答），再 `curl --resolve`；这正是我们 PR #48 提的方案，上游自己做了；
+- 地理数据：LuCI 维护页接管「自动」更新（`geo-cron.sh` 写共享的 `/usr/share/v2ray`、带共享锁、
+  写完 reload 核心），核心内置定时用 `assets { geodata { auto_update: false } }` 关掉，面板保留
+  手动按钮；
+- 维护页卡片描述精简；浅色主题跟随 LuCI 的主题变量。
+
+我们这棵树**保留已经在跑的「面板独占」设计**，所以没拿上游那套：不要 `geo-cron.sh` /
+`update-geo.sh`（我们已删）、不要 `assets { geodata { auto_update: false } }`（我们靠核心的定时
+按面板的源清单更新）、不要 `90-honk-boot` 里「把 /etc/honk 的地理数据搬回 /usr/share/v2ray」
+那一段（我们的资产目录就是数据目录）。上游在 `honk/Makefile` 里加的 `/usr/share/honk/geo*.dat`
+软链留着 —— 核心查找资产时 `DAE_LOCATION_ASSET` 优先，软链排在后面，对我们无害。
+
+拿过来的：探针修复、浅色主题 CSS、卡片描述精简、`90-honk-boot` 的 `dial_mode` 遗留键清理、
+地理数据截断阈值放宽到 64 KiB、`maintenance.sh` 的 `allow_extra` 容错。两条原本指向
+「维护 → Geo 数据」的状态提示改成只提 Doona 面板（译文同步）。
+
+固件：`honk 2026.12.04.1-r1` + `luci-app-honk 2026.12.04.2-r1`，审查 0 失败。
