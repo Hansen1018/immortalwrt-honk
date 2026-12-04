@@ -84,14 +84,7 @@ start_service() {
 	if "$HONK_CONTROL" migrate 2>/dev/null | grep -qx changed; then
 		logger -t honk "removed the old geodata source block from the config"
 	fi
-	# 地理数据必须在数据目录里：软件包（v2ray-geodata）那份在只读分区
-	# （squashfs）里，核心更新时要原地替换加载着的那份 —— 写不进去，面板的
-	# 「立即更新」就停在替换阶段（LuCI 那条路直接写数据目录，所以它正常）。
-	# 之前只在初始化时复制一次：已经初始化过的设备上从来没有那两份文件，资产
-	# 目录就一直退回到只读的那份。改成每次启动都补一次：缺了才复制（24MB），
-	# 复制失败下次启动再试。
-	"$HONK_CONTROL" geodata-files >/dev/null 2>&1 || :
-	unset HONK_MAINT_CAP
+
 
 	# 所有配置都走 readiness 标记：状态页据此判断真正就绪，而不是只看进程在不在。
 	ready_token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || return 1
@@ -151,9 +144,9 @@ start_service() {
 	# 数据目录可写又是持久的，核心把新文件写在这里，之后原地替换。
 	# 数据目录里没有（复制失败，空间不够）就退回软件包的那份：核心照样能起，
 	# 只是更新替换不了。
-	asset_dir=$honk_data_dir
-	[ -f "$honk_data_dir/geosite.dat" ] && [ -f "$honk_data_dir/geoip.dat" ] || asset_dir=/usr/share/v2ray
-	ready_env="DAE_LOCATION_ASSET=$asset_dir"
+	# Share /usr/share/v2ray across honk, Doona, daede and HonkLoom so only one
+	# copy of geoip.dat/geosite.dat exists on flash.
+	ready_env="DAE_LOCATION_ASSET=/usr/share/v2ray"
 	ready_env="$ready_env HONK_READY_TOKEN=$ready_token HONK_READY_CONFIG_HASH=$ready_hash HONK_READY_API_ENABLED=$ready_api_enabled HONK_READY_CLASH_API_SECRET_SET=$ready_clash_api_secret_set"
 	[ -n "$ready_api_listen" ] && ready_env="$ready_env HONK_READY_API_LISTEN=$ready_api_listen"
 	[ -n "$ready_clash_api_listen" ] && ready_env="$ready_env HONK_READY_CLASH_API_LISTEN=$ready_clash_api_listen"

@@ -117,23 +117,18 @@ for f in \
   [ -f "$TREE/$f" ] && ok "$f" || bad "$f is missing"
 done
 grep -q '^PKG_LICENSE:=GPL-3.0-only' "$TREE/package/honk/Makefile" && ok "the GPL licensing is kept" || bad "the package license changed"
-grep -q 'DAE_LOCATION_ASSET=$asset_dir' "$TREE/package/honk/files/honk.init" && ok "the core's asset directory is the writable data directory" || bad "the core's asset directory is not writable"
-grep -q 'geodata_files' "$TREE/package/honk/files/control.sh" && ok "the assets are seeded into the asset directory" || bad "the assets are not seeded"
-# The geodata card used to live in the LuCI page. Removing it can leave a call
-# behind, and the page then dies with a ReferenceError at runtime (node --check
-# only parses). So the names that card defined must not be referenced any more.
-_geo_dangling=""
-for _n in refreshData probeFile dataBody dataSection updateGeo geoField geoSettings GEO_PRESETS DATA_PATHS UPDATE_GEO GEO_CRON; do
-	if grep -rqs -- "$_n" "$TREE/package/luci-app-honk/htdocs"; then
-		_geo_dangling="$_geo_dangling $_n"
-	fi
-done
-if [ -n "$_geo_dangling" ]; then
-	bad "the LuCI page still calls the removed geodata card:$_geo_dangling"
-else
-	ok "the LuCI page has no call left to the removed geodata card"
-fi
-[ -f "$TREE/package/luci-app-honk/root/usr/share/luci-app-honk/update-geo.sh" ] && bad "the LuCI geodata module is back (it fights the panel)" || ok "the LuCI geodata module is gone (the panel owns the updates)"
+grep -q 'DAE_LOCATION_ASSET=/usr/share/v2ray' "$TREE/package/honk/files/honk.init" && ok "the core's asset directory is the shared one" || bad "the core's asset directory is not the shared one"
+grep -q 'ln -sf ../v2ray/geosite.dat' "$TREE/package/honk/Makefile" && ok "the shared geo assets are linked for honk" || bad "the shared geo assets are not linked"
+grep -q '/usr/share/v2ray' "$TREE/package/honk/files/90-honk-boot" && ok "the boot script merges stray geo copies back into the shared directory" || bad "the boot script does not merge stray geo copies"
+# The core's own scheduler and the LuCI cron would both download and replace the
+# same files, so the configuration has to switch the core's one off; the panel
+# keeps its manual update button.
+grep -q 'auto_update: false' "$TREE/package/honk/files/config.dae" && ok "the core's geodata scheduler is off (the LuCI cron owns the schedule)" || bad "the core's geodata scheduler is not off"
+# The LuCI geodata module is the upstream's design: it owns the scheduled updates
+# and writes the shared directory, the panel keeps the manual button.
+[ -f "$TREE/package/luci-app-honk/root/usr/share/luci-app-honk/update-geo.sh" ] && [ -f "$TREE/package/luci-app-honk/root/usr/share/luci-app-honk/geo-cron.sh" ] && ok "the LuCI geodata module is there (it owns the scheduled updates)" || bad "the LuCI geodata module is missing"
+grep -q 'geo_auto_freq' "$TREE/package/honk/files/honk.config" && ok "the geodata uci keys are there" || bad "the geodata uci keys are missing"
+grep -q 'dataSection' "$TREE/package/luci-app-honk/htdocs/luci-static/resources/view/honk/maintenance.js" && ok "the geodata card is on the maintenance page" || bad "the geodata card is missing from the maintenance page"
 # The panel's geodata update replaces the loaded file only when the new file
 # has every category the configuration uses; the core refuses the file with
 # asset_validation_failed and keeps the old one. A category the source does

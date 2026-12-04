@@ -197,13 +197,8 @@ kernel_btf_path() {
 # Truncated geo assets silently break splits; a full flash truncates the download.
 check_geo() {
 	geo_error=
-	# 核心读的是数据目录里的那两份：软件包自带的那份只是种子（我们的地理数据
-	# 层把更新下载的那份写在数据目录里），所以这里看数据目录，没有才看种子。
-	_geo_dir=$(sed -n "s/^[[:space:]]*data_dir:[[:space:]]*'\([^']*\)'.*/\1/p" /etc/honk/config.dae 2>/dev/null | head -n 1)
-	case "$_geo_dir" in /*) ;; *) _geo_dir=/etc/honk ;; esac
 	for _geo in geoip geosite; do
-		_geo_path=$_geo_dir/$_geo.dat
-		[ -f "$_geo_path" ] || _geo_path=/usr/share/v2ray/$_geo.dat
+		_geo_path=/usr/share/v2ray/$_geo.dat
 		if [ ! -f "$_geo_path" ]; then
 			geo_error="geo_asset_missing:$_geo"
 			return 1
@@ -796,39 +791,6 @@ prepare_runtime() {
 	fi
 	mkdir -p /etc/honk/state || { fail "无法创建状态目录（/etc/honk/state），请检查磁盘空间与权限"; return 1; }
 	chmod 0700 /etc/honk/state || return 1
-}
-
-# 核心加载的地理资产放在资产目录里（data_dir）：软件包自带的那份在只读分区
-# （squashfs）里，核心更新时要原地替换它，写不进去 —— 面板的「立即更新」就是这么
-# 失败的。资产目录可写又是持久的，核心把新文件写在这里，之后原地替换。
-geodata_asset_dir() {
-	asset_dir=$(sed -n "s/^[[:space:]]*data_dir:[[:space:]]*'\([^']*\)'.*/\1/p" /etc/honk/config.dae 2>/dev/null | head -n 1)
-	case "$asset_dir" in /*) ;; *) asset_dir=/etc/honk ;; esac
-	printf '%s' "$asset_dir"
-}
-
-geodata_files() {
-	# 资产要放在数据目录里（核心只在那里读它们）；数据目录从配置里取，不写死。
-	data_dir=$(geodata_asset_dir)
-	[ -d "$data_dir" ] || return 0
-	for name in geosite geoip; do
-		target="$data_dir/$name.dat"
-		# 已经有一份「正常的」就不用动。正常 = 真实文件且不是空壳：
-		#   符号链接 —— 核心拒绝在符号链接旁边落盘（暂存就失败，实测报的是
-		#     staging_failed / replacement_failed），更新永远替换不了；
-		#   空壳（0 字节）—— 读不出分类，核心当没有这份资产，面板的「立即
-		#     更新」直接被拒（Loaded geodata is unavailable）。
-		# 这两种都要换成真的那份，光「在」是不够的。
-		if [ -f "$target" ] && [ ! -L "$target" ] && [ -s "$target" ]; then
-			continue
-		fi
-		src="/usr/share/v2ray/$name.dat"
-		[ -f "$src" ] || continue
-		cp "$src" "$data_dir/.$name.dat.new" 2>/dev/null || continue
-		chmod 0644 "$data_dir/.$name.dat.new" 2>/dev/null || :
-		mv -f "$data_dir/.$name.dat.new" "$target" 2>/dev/null || rm -f "$data_dir/.$name.dat.new" 2>/dev/null
-	done
-	return 0
 }
 
 
@@ -1768,10 +1730,6 @@ initialize() {
 	trap 'honk_lock_release >/dev/null 2>&1' 0
 	initialize_preflight || return 1
 
-	# 资产要先在数据目录里：核心校验配置时会读它们（validate_proxy_nodes 用的
-	# 也是这个目录），一份「初始化过但还没启动过」的机器上这里还没有。
-	geodata_files
-
 	# 服务已经配置过（initialized=1）而管理员记录丢了：只补管理员，不动配置。
 	# 上游的首装流程会把配置整个重写一遍，对一个已经在用的配置做这件事不该发生。
 	if [ "$initialized" = 1 ]; then
@@ -2053,10 +2011,6 @@ case "$1" in
 	strip-clash-api)
 		strip_clash_api
 		;;
-	geodata-files)
-		geodata_files
-		echo '{"ok":true,"message":"geodata_files_ready"}'
-		;;
 	initialize)
 		initialize
 		;;
@@ -2079,7 +2033,7 @@ case "$1" in
 		recover
 		;;
 	*)
-		echo "usage: $0 {check|diagnose|preflight|local-direct|local-direct-file|migrate|strip-clash-api|geodata-filesinitialize|settings|repair|detach|recover|write-system|panel-managed}" >&2
+		echo "usage: $0 {check|diagnose|preflight|local-direct|local-direct-file|migrate|strip-clash-api|initialize|settings|repair|detach|recover|write-system|panel-managed}" >&2
 		exit 2
 		;;
 esac

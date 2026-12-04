@@ -452,7 +452,7 @@ load_uci_values() {
 	uci_show=$(uci_run -q show honk 2>/dev/null) || return 1
 	printf '%s\n' "$uci_show" | awk -F= -v allow_extra="$uci_allow_extra" '
 		/^honk\.main=/ { main++ ; next }
-		/^honk\.main\.(enabled|boot_enabled|initialized|config_mode|config_file|listen_port|lan_network|clash_api_enabled|clash_api_port|clash_api_secret|system_managed)=/ { next }
+		/^honk\.main\.(enabled|boot_enabled|initialized|config_mode|config_file|listen_port|lan_network|dial_mode|geoip_url|geosite_url|geo_auto|geo_auto_freq|clash_api_enabled|clash_api_port|clash_api_secret|system_managed)=/ { next }
 		/^honk\.main\./ { if (!allow_extra) bad=1; next }
 		/^honk\.[A-Za-z0-9_.-]+=/ { bad=1; next }
 		END { exit (bad || main != 1) }
@@ -471,7 +471,7 @@ load_uci_values() {
 	case "$u_enabled:$u_boot:$u_initialized" in 0:0:0|0:0:1|0:1:0|0:1:1|1:0:0|1:0:1|1:1:0|1:1:1) ;; *) return 1 ;; esac
 	case "$u_config_mode" in ''|managed|manual) ;; *) return 1 ;; esac
 	[ "$u_config" = /etc/honk/config.dae ] || return 1
-	# Legacy port and network options stay in the allowlist for old devices and backups.
+	# Legacy port, network, dial_mode and geo_* options stay in the allowlist for old devices and backups.
 }
 
 check_sqlite() {
@@ -1148,6 +1148,10 @@ config honk 'main'
 	option clash_api_port '9090'
 	option clash_api_secret ''
 	option lan_network 'lan'
+	option geo_auto_freq 'daily'
+	option geo_auto '0'
+	option geosite_url ''
+	option geoip_url ''
 EOF
 	chmod 0600 "$reset_uci/honk" || { error reset_profile_stage_failed; return 1; }
 	load_uci_values uci "$reset_uci" || { error reset_profile_stage_failed; return 1; }
