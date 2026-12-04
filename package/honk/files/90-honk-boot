@@ -15,9 +15,12 @@ fi
 # 库里是用户的配置，文件是库的镜像：升级换了文件时以库里为准（mirror）。
 [ "$(uci -q get honk.main.store 2>/dev/null)" = db ] && /usr/share/honk/control.sh sync-db mirror >/dev/null 2>&1 || :
 
-# 配置模式已取消：只清遗留键，活动配置与启停状态一概不动。
-legacy_mode=$(uci -q get honk.main.config_mode 2>/dev/null)
-if [ -n "$legacy_mode" ]; then
-	uci -q delete honk.main.config_mode && uci -q commit honk
-fi
+# 清理已废弃的遗留 UCI 键，活动配置与启停状态一概不动。
+uci_dirty=0
+for legacy_key in config_mode dial_mode; do
+	if uci -q get "honk.main.$legacy_key" >/dev/null 2>&1; then
+		uci -q delete "honk.main.$legacy_key" && uci_dirty=1
+	fi
+done
+[ "$uci_dirty" = 1 ] && uci -q commit honk
 exit 0

@@ -197,7 +197,6 @@ return view.extend({
 		}
 
 		updateSection.appendChild(E('h3', { 'class': 'honk-card-title' }, _('Package updates')));
-		updateSection.appendChild(E('p', { 'class': 'honk-note' }, _('Honk core and LuCI can be upgraded here without leaving the management page. The package index refreshes in the background.')));
 		updateSection.appendChild(pkgBody);
 
 		/* --- Config backup card --- */
