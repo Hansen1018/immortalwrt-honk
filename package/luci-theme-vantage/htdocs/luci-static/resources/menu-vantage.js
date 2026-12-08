@@ -65,7 +65,7 @@ const MOTION_EVENT = 'vantage:tick';
    key, also what the dashboard reads under another theme) counts until
    the router has one. */
 /* this package's version, as its Makefile has it (tests/version.test.js) */
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 /* Check for updates (Appearance): when asked, and never on its own unless
    the daily check below is on, the browser reads the project's 24.10
    package list on GitHub Pages (the same release as 25.12's), without
@@ -559,6 +559,19 @@ function nowrapTitles(tr, lang) {
 		if (typeof s === 'string' && s !== t && s.trim()) out.add(titleKey(s, lang));
 	});
 	return out;
+}
+
+/* Is a table in a scroller of its own, below root (the page's content)?
+   The table or an ancestor that scrolls or cuts what it holds is what
+   its sticky header is placed in, in place of the page: vantage.css
+   keeps the header under the top bar by --stick-top, and in such a box
+   that pushed it down over the first rows (#206) */
+function ownScroller(table, root, styleOf) {
+	for (let p = table; p && p !== root; p = p.parentElement) {
+		const s = styleOf(p);
+		if (/auto|scroll|hidden/.test(s.overflowX + ' ' + s.overflowY)) return true;
+	}
+	return false;
 }
 
 /* heading text as compared for repeats: case, spacing and a trailing colon don't count */
@@ -2537,8 +2550,22 @@ return baseclass.extend({
 		const skip = 'input,select,textarea,button,.btn,.cbi-button,.cbi-dropdown,img,.ifacebadge,.zonebadge,.cbi-progressbar,table,.table';
 		/* columns of numbers and addresses under a translated title (#111) */
 		const lang = document.documentElement.lang, nowrap = nowrapTitles(_, lang);
+		/* a table in a scroller of its own (#206): looked at when it comes,
+		   and again when the window's size may have changed what scrolls */
+		const own = again => main.querySelectorAll('table, .table').forEach(t => {
+			if (t._vtOwn !== undefined && !again) return;
+			t._vtOwn = ownScroller(t, main, el => window.getComputedStyle(el));
+			t.classList.toggle('vt-own-scroll', t._vtOwn);
+		});
+		let sized = false;
+		window.addEventListener('resize', () => {
+			if (sized) return;
+			sized = true;
+			window.requestAnimationFrame(() => { sized = false; own(true); });
+		});
 		const scan = () => {
 			queued = false;
+			own(false);
 			main.querySelectorAll('td, .td, .ifacebox-body > span > span').forEach(cell => {
 				if (cell.closest('.vt-app')) return;
 				if (nowrap.size && cell._vtNowrap === undefined) {
