@@ -418,8 +418,9 @@ if [ -d "$IMGDIR" ]; then
   if [ -f "$KD/vmlinux.elf" ]; then
     readelf -S "$KD/vmlinux.elf" 2>/dev/null | grep -q '\.BTF' && ok "the kernel still has the BTF section" || bad "the kernel lost its BTF section"
   fi
+  IMG_ROOTFS="$TREE/build_dir/target-aarch64_generic_musl/root-rockchip"
   for f in /usr/share/honk/control.sh; do
-    if find "$TREE/build_dir/target-aarch64_generic_musl" -path "*$f" 2>/dev/null | head -1 | grep -q .; then ok "the image carries $f"; else bad "the image is missing $f"; fi
+    if [ -f "$IMG_ROOTFS$f" ]; then ok "the image carries $f"; else bad "the image is missing $f"; fi
   done
 else
   warn "no built images yet (bin/targets/rockchip/armv8)"
