@@ -444,7 +444,7 @@ if [ -d "$WORK/vantage/.git" ]; then
   printf '        the latest vantage tag: %s\n' "${V_LATEST:-none}"
   rm -rf "$WORK/vantage-work"
   git worktree add --quiet "$WORK/vantage-work" "$V_LATEST" >/dev/null 2>&1
-  VPKGS="luci-app-vantage luci-app-vantage-traffic luci-theme-vantage"
+  VPKGS="luci-app-vantage luci-app-vantage-tailscale luci-app-vantage-traffic luci-theme-vantage luci-app-vantage-updater"
   for vp in $VPKGS; do
     [ -d "$TREE/package/$vp" ] || { bad "the package $vp is missing from the tree"; continue; }
     uv=$(sed -n 's/^PKG_VERSION:=//p' "$TREE/package/$vp/Makefile" | head -1)
