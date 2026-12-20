@@ -20,6 +20,9 @@ include ../arm-trusted-firmware-rockchip/atf-version.mk
 
 define U-Boot/Default
   BUILD_TARGET:=rockchip
+  # u-boot.mk initialises UBOOT_IMAGE to u-boot.bin; clear it so variants
+  # without an explicit image list take the TPL/legacy branch in InstallDev.
+  UBOOT_IMAGE:=
   UENV:=default
   HIDDEN:=1
 endef
