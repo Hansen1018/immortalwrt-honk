@@ -3,6 +3,7 @@
 # Background package index refresh for the Maintenance view. Returns at once.
 
 LOCK=/tmp/luci-app-honk.idx.lock
+PIDFILE=/tmp/luci-app-honk.idx.pid
 
 if [ -f "$LOCK" ]; then
 	mtime=$(date -r "$LOCK" +%s 2>/dev/null || echo 0)
@@ -12,14 +13,19 @@ fi
 
 (
 	if command -v apk >/dev/null 2>&1; then
-		flock -n /tmp/luci-app-honk.apk.lock apk update
-		elif command -v opkg >/dev/null 2>&1; then
-			flock -n /tmp/luci-app-honk.opkg.lock opkg update
+		exec 9>/tmp/luci-app-honk.apk.lock
+		flock -n 9 || exit 0
+		exec apk update
+	elif command -v opkg >/dev/null 2>&1; then
+		exec 9>/tmp/luci-app-honk.opkg.lock
+		flock -n 9 || exit 0
+		exec opkg update
 	fi
 ) >/dev/null 2>&1 </dev/null &
 
 _pid=$!
-# 有一个镜像卡住就会把 opkg 的锁占死，60 秒后直接掐掉。
-( sleep 60; kill -TERM "$_pid" 2>/dev/null; sleep 5; kill -KILL "$_pid" 2>/dev/null ) >/dev/null 2>&1 &
+printf '%s\n' "$_pid" > "$PIDFILE"
+# 有一个镜像卡住就会把包管理器锁占死，60 秒后直接掐掉。
+( sleep 60; kill -TERM "$_pid" 2>/dev/null; sleep 5; kill -KILL "$_pid" 2>/dev/null; [ "$(cat "$PIDFILE" 2>/dev/null)" = "$_pid" ] && rm -f "$PIDFILE" ) >/dev/null 2>&1 &
 
 exit 0

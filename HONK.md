@@ -63,13 +63,13 @@ Side effects of the change:
 包的版本号与上游 [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk) 的发布
 保持一致，**两个包各跟各的版本号**：上游每份发布都带一份 `release-manifest.json`，
 里面的 `honk_version` 与 `luci_version` 是分开的 —— 哪个包的内容变了，就只给它升
-版本，另一个不动。现在这里是 `honk` `2026.12.04.5-r1` 与 `luci-app-honk` `2026.12.04.6-r1`
-（`v2026.12.04.6` **只升了 `luci-app-honk` 包**：导入配置时保留现有订阅、节点与节点原名，
-检测重复节点并在替换前把旧配置备份到 `/etc/honk/backup`，地理数据后备镜像从失效的
-`ghfast.top` 换成 `gh-proxy.com`，关闭核心内置地理数据更新时给 `config.dae` 加锁，并移除
-未使用的 `import_dae` 接口；核心的 pin 仍是 `f7415d0a`（没动），`honk` 包仍是
-`2026.12.04.5-r1`（Doona `776d7f2b`，`0.1.0-rc.8`）⇒ 核心归档与 Doona 归档都还是原来那一份，
-所以三个 `HONK_HASH_*` 与 Doona 的哈希**都不变**，变的只是面板的脚本、前端与译文）。
+版本，另一个不动。现在这里是 `honk` `2026.12.04.7-r1` 与 `luci-app-honk` `2026.12.04.8-r1`
+（`v2026.12.04.7` 修了 OpenWrt `modules.builtin` 裸文件名的内置模块识别，`sch_ingress`
+等内置模块不再被误报缺失，两个包都升到 `2026.12.04.7-r1`；`v2026.12.04.8` **只升了
+`luci-app-honk` 包**：维护页后台刷新索引时记录 PID，升级前主动让后台刷新让出包管理器锁，
+`apk` 加 `--wait` 等待、`opkg` 锁重试上限提到 24 次；核心的 pin 仍是 `f7415d0a`（没动），
+Doona 仍是 `776d7f2b`（`0.1.0-rc.8`）⇒ 核心归档与 Doona 归档都还是原来那一份，所以三个
+`HONK_HASH_*` 与 Doona 的哈希**都不变**，变的只是脚本与译文）。
 
 面板里的「立即更新」用的清单和 LuCI 的「立即更新」不是同一份：面板在换来源时
 会自己写清单，而它的预设把 **raw 地址排在 jsDelivr 镜像前面**（上游 `src/dae/geodata.ts`
