@@ -19,17 +19,18 @@ the file was restored from the complete `kenzok8/small` repository here.
 ## Which devices can run it
 
 `honk` is a CO-RE eBPF program, so it needs a kernel with BTF, and the prebuilt cores exist
-for three architectures only:
+for two architectures only:
 
 | Architecture | Prebuilt core | Subtargets in this tree |
 |---|---|---|
 | x86_64 | `honk-core-…-x86_64` | `x86/64` |
 | aarch64 | `honk-core-…-aarch64` | `airoha/an7581`, `airoha/an7583`, `bcm27xx/bcm2710`, `bcm27xx/bcm2711`, `bcm27xx/bcm2712`, `bcm4908/generic`, `imx/cortexa53`, `layerscape/armv8_64b`, `mediatek/filogic`, `mediatek/mt7622`, `microchipsw/lan969x`, `mvebu/cortexa53`, `mvebu/cortexa72`, `qualcommax/ipq807x`, `qualcommax/ipq60xx`, `qualcommax/ipq50xx`, `qualcommbe/ipq95xx`, `rockchip/armv8`, `sunxi/cortexa53` |
-| armv7-A | `honk-core-…-armv7` | `airoha/en7523`, `at91/sama7`, `bcm27xx/bcm2709`, `bcm53xx/generic`, `imx/cortexa7`, `imx/cortexa9`, `ipq40xx/generic`, `ipq40xx/chromium`, `ipq40xx/mikrotik`, `ipq806x/generic`, `ipq806x/chromium`, `layerscape/armv7`, `mediatek/mt7623`, `mediatek/mt7629`, `mvebu/cortexa9`, `mxs/generic`, `omap/generic`, `rockchip/armv7`, `stm32/stm32mp1`, `sunxi/cortexa8`, `sunxi/cortexa7`, `zynq/generic` |
 
-That is 42 subtargets and 888 device profiles. `honk` is only *offered* on those subtargets —
-`package/honk/Makefile` names them in its `DEPENDS` — and on the 32-bit ARM ones the build
-stops with a clear message if the CPU turns out to be older than ARMv7-A.
+That is 20 subtargets. `package/honk/Makefile` keeps the 32-bit `arm` dependency guard for
+upstream's Linux 6.6 experimental lane, but the stable release channel dropped the ARMv7
+core in `v2026.12.24` (no `HONK_ASSET_ARMV7` / `HONK_HASH_ARMV7`), so normal builds on
+`arm_*` subtargets stop with the clear "no prebuilt core" message instead of staging a
+missing archive.
 
 ## The kernel must ship BTF
 
@@ -63,13 +64,13 @@ Side effects of the change:
 包的版本号与上游 [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk) 的发布
 保持一致，**两个包各跟各的版本号**：上游每份发布都带一份 `release-manifest.json`，
 里面的 `honk_version` 与 `luci_version` 是分开的 —— 哪个包的内容变了，就只给它升
-版本，另一个不动。现在这里是 `honk` `2026.12.04.7-r1` 与 `luci-app-honk` `2026.12.04.8-r1`
-（`v2026.12.04.7` 修了 OpenWrt `modules.builtin` 裸文件名的内置模块识别，`sch_ingress`
-等内置模块不再被误报缺失，两个包都升到 `2026.12.04.7-r1`；`v2026.12.04.8` **只升了
-`luci-app-honk` 包**：维护页后台刷新索引时记录 PID，升级前主动让后台刷新让出包管理器锁，
-`apk` 加 `--wait` 等待、`opkg` 锁重试上限提到 24 次；核心的 pin 仍是 `f7415d0a`（没动），
-Doona 仍是 `776d7f2b`（`0.1.0-rc.8`）⇒ 核心归档与 Doona 归档都还是原来那一份，所以三个
-`HONK_HASH_*` 与 Doona 的哈希**都不变**，变的只是脚本与译文）。
+版本，另一个不动。现在这里是 `honk` `2026.12.24-r1` 与 `luci-app-honk` `2026.12.24.1-r1`
+（`v2026.12.24` 把核心升到 `v0.1.0-beta.8`、Doona 升到 `0.1.0-rc.10`，`CORE_COMMIT`
+变为 `a0d602b3`、`HONK_SOURCE_TAG` 变为 `source-51541280049`，两个 `HONK_HASH_*` 与
+Doona 的 `PKG_HASH` 都随之更新，并从稳定通道删掉 ARMv7 核心；`v2026.12.24.1` **只升了
+`luci-app-honk` 包**：`apk add` 改用 `--upgrade` 而不是把版本号钉进 `/etc/apk/world`，
+`opkg` 遇到索引与签名不一致时刷新索引重试一次，后台刷新只掐 `apk update` 不再掐
+`opkg update`）。
 
 面板里的「立即更新」用的清单和 LuCI 的「立即更新」不是同一份：面板在换来源时
 会自己写清单，而它的预设把 **raw 地址排在 jsDelivr 镜像前面**（上游 `src/dae/geodata.ts`

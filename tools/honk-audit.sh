@@ -89,7 +89,7 @@ fi
 A=$(sed -n 's/^HONK_SOURCE_TAG?=//p' "$TREE/package/honk/Makefile" | head -1)
 B=$(sed -n 's/^HONK_SOURCE_TAG?=//p' "$TREE/package/luci-app-honk/Makefile" | head -1)
 if [ "$A" = "$B" ]; then ok "both packages point at the same source tag"; else bad "the two packages point at different source tags"; fi
-for arch in X86_64 AARCH64 ARMV7; do
+for arch in X86_64 AARCH64; do
   h=$(sed -n "s/^HONK_HASH_${arch}?=//p" "$TREE/package/honk/Makefile" | head -1)
   if printf '%s' "$h" | grep -qE '^[0-9a-f]{64}$'; then ok "HONK_HASH_${arch} is a sha256"; else bad "HONK_HASH_${arch} is missing or malformed"; fi
 done
