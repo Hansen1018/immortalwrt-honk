@@ -1,0 +1,61 @@
+#
+# Copyright (C) 2015-2016 OpenWrt.org
+#
+# This is free software, licensed under the GNU General Public License v3.
+#
+
+include $(TOPDIR)/rules.mk
+
+PKG_NAME:=quickfile
+PKG_VERSION:=2.0.9
+PKG_RELEASE:=1
+
+# The upstream source archive has no vendor/ directory; the OpenWrt build
+# system generates a reproducible vendor tarball (cargo vendor --locked) with
+# .cargo/config.toml in offline mode, as required by rust-package.mk.
+PKG_SOURCE:=quickfile-$(PKG_VERSION)-vendor.tar.zst
+PKG_SOURCE_URL:=@OPENWRT
+PKG_SOURCE_PROTO:=cargo-vendor-archive
+PKG_VENDOR_FILE:=quickfile-src-$(PKG_VERSION).tar.xz
+PKG_VENDOR_URL:=https://r2.cooluc.com/source
+PKG_VENDOR_HASH:=f73204997e3a572f05e303be1cfb7bb82a03bd3a2a5052a9b9d3217a00233f3b
+PKG_HASH:=188dc19f3f1ffa4d33bd44b9403442f6511514b32c67e4be52400377c18a52f7
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
+
+PKG_MAINTAINER:=sbwml <admin@cooluc.com>
+PKG_LICENSE:=Apache-2.0
+PKG_LICENSE_FILES:=LICENSE
+
+PKG_BUILD_PARALLEL:=1
+
+include $(INCLUDE_DIR)/package.mk
+include $(INCLUDE_DIR)/rust-package.mk
+
+define Package/quickfile
+	SECTION:=net
+	CATEGORY:=Network
+	SUBMENU:=Web Servers/Proxies
+	TITLE:=Quick File Manager
+	DEPENDS:=$(RUST_PKG_DEPENDS) +liblzma
+	URL:=https://git.cooluc.com/sbwml/quickfile
+endef
+
+define Package/quickfile/description
+  A high-performance, lightweight web file manager built with Rust (Axum) and Vue 3,
+  featuring an integrated terminal and multimedia preview, tailored for embeddedsystems
+  and the OpenWrt ecosystem.
+endef
+
+CARGO_PKG_VARS += QUICKFILE_VERSION=v$(PKG_VERSION)-r$(PKG_RELEASE)
+
+define Package/quickfile/install
+	$(INSTALL_DIR) $(1)/usr/bin
+	$(INSTALL_BIN) $(PKG_INSTALL_DIR)/bin/quickfile $(1)/usr/bin/
+
+	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/nginx/conf.d
+	$(INSTALL_BIN) $(CURDIR)/files/quickfile.init $(1)/etc/init.d/quickfile
+	$(INSTALL_CONF) $(CURDIR)/files/quickfile.locations $(1)/etc/nginx/conf.d/quickfile.locations
+endef
+
+$(eval $(call RustBinPackage,quickfile))
+$(eval $(call BuildPackage,quickfile))
