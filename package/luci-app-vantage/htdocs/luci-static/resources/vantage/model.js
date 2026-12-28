@@ -58,6 +58,19 @@ var SWITCH_STATES = [ 'ok', 'none', 'no-ethtool' ];
 /* WireGuard (luci.wireguard getWgInstances, LuCI's own), cut to what a
    tile can hold: the page never trusts a reply to be smaller */
 var MAX_WG_IFACES = 8, MAX_WG_PEERS = 128, MAX_WG_ALLOWED = 8;
+
+/* known proxy suites reported by luci.vantage proxies (#7): canonical
+   labels and optional LuCI pages (linked only when the login's menu has them) */
+var PROXY_SUITES = {
+	openclash: { name: 'OpenClash', page: [ 'admin', 'services', 'openclash' ] },
+	passwall: { name: 'PassWall', page: [ 'admin', 'services', 'passwall' ] },
+	passwall2: { name: 'PassWall 2', page: [ 'admin', 'services', 'passwall2' ] },
+	mihomo: { name: 'Mihomo', page: [ 'admin', 'services', 'mihomo' ] },
+	nikki: { name: 'Nikki', page: [ 'admin', 'services', 'nikki' ] },
+	homeproxy: { name: 'HomeProxy', page: [ 'admin', 'services', 'homeproxy' ] },
+	'sing-box': { name: 'sing-box', page: null }
+};
+var PROXY_ORDER = [ 'openclash', 'passwall', 'passwall2', 'mihomo', 'nikki', 'homeproxy', 'sing-box' ];
 /* a public key: 32 bytes in base64 */
 var WG_KEY = /^[A-Za-z0-9+/]{43}=$/;
 /* a peer's endpoint as wg prints it, 192.0.2.1:51820 or [2001:db8::1]:51820 */
@@ -131,9 +144,10 @@ function mainTable(i, r) {
 	return t == null || t === '' || t === 'main' || +t === 254;
 }
 /* the interface's best default route in the main table, IPv4 first */
-function defRoute(i) {
+function defRoute(i, family) {
 	return arr(i.route).filter(function(r) {
-		return r && +r.mask === 0 && (r.target === '0.0.0.0' || r.target === '::') && mainTable(i, r);
+		return r && +r.mask === 0 && ((r.target === '0.0.0.0' && family !== 6) ||
+			(r.target === '::' && family !== 4)) && mainTable(i, r);
 	}).sort(function(a, b) {
 		return (a.target === '::') - (b.target === '::') || metric(i, a) - metric(i, b);
 	})[0] || null;
@@ -198,6 +212,27 @@ function ridingTunnel(ifaces, ranked, devs, kernel) {
 	return t && (!line || t.metric < line.metric) ? { i: t.i, metric: t.metric } : null;
 }
 
+/* A route installed outside netifd can beat every configured default.
+   Only a single live L3 device can identify the line it belongs to. */
+function betterDefault(ranked, devs, kernel) {
+	var best = ranked[0], family = best.family ? 6 : 4;
+	if (ranked.length < 2 || best.tunnel || best.softwire || !kernel) return null;
+	var routes = arr(kernel).filter(function(r) { return r && r.family === family; });
+	if (routes.length !== 1) return null;
+	var k = routes[0];
+	if (k.stale || k.multipath != null || typeof k.dev !== 'string' || !k.dev ||
+	    !finite(k.metric) || k.metric < 0 || k.metric > 0xffffffff || k.metric % 1) return null;
+	var priority = family === 6 && k.metric === 0 ? 1024 : k.metric;
+	if (priority >= best.metric || k.dev === (best.i.l3_device || best.i.device)) return null;
+	var matches = ranked.filter(function(r) {
+		return r.family === best.family && (r.i.l3_device || r.i.device) === k.dev;
+	});
+	var line = matches[0], d = obj(devs[k.dev]);
+	if (matches.length !== 1 || line.tunnel || line.softwire || line.i.pending ||
+	    d.up === false || d.carrier === false) return null;
+	return { line: line, metric: priority };
+}
+
 /* The lines to the internet, the main one first: { r, members, metric }
    with the interfaces each is made of. A softwire (DS-Lite, MAP-E,
    464XLAT) that wins carries IPv4 over the IPv6 line, so that line is
@@ -208,10 +243,15 @@ function ridingTunnel(ifaces, ranked, devs, kernel) {
    counters hold the PPP session's). Two IPv4 lines that only share a
    parent device (two PPPoE sessions on eth0) stay two. The main line
    carries the full-tunnel VPN over it, if any (tunnel; ridingTunnel). */
-function groupLines(ifaces, devs, kernel) {
+function groupLines(model, ifaces, devs, wirelessNames, kernel) {
 	var ranked = rankRouted(upIfaces(ifaces), devs, kernel), main = ranked[0], groups = [];
 	if (!main) return groups;
 	var at = main.metric, rider = main.tunnel ? null : ridingTunnel(ifaces, ranked, devs, kernel);
+	var live = !rider && betterDefault(ranked, devs, kernel);
+	/* A VLAN or PPPoE session can outlive its port's carrier. Use the
+	   same physical link check as the dashboard, including nested VLANs. */
+	if (live && model.line(live.line.i, devs, wirelessNames, null, true).carrier === false) live = null;
+	if (live) { main = live.line; at = live.metric; }
 	if (main.softwire)
 		main = ranked.filter(function(r) { return !r.tunnel && !r.softwire && r.family === 1; })[0] || main;
 	/* l3: the members' L3 devices; dev4: the devices their IPv4 runs over */
@@ -227,6 +267,7 @@ function groupLines(ifaces, devs, kernel) {
 	}
 	start(main, at);
 	groups[0].tunnel = rider;
+	if (live) groups[0].configuredMetric = main.metric;
 	ranked.forEach(function(r) {
 		if (r === main || r.softwire || r.tunnel) return;
 		var l3 = r.i.l3_device || r.i.device;
@@ -262,6 +303,30 @@ function bestLink(d) {
 	var both = ours.filter(function(s) { return theirs.indexOf(s) >= 0; });
 	return both.length ? Math.max.apply(null, both) : null;
 }
+/* A WAN and its IPv6 companion may share the same device but have
+   different gateways, protocols and start times. Keep the owner of
+   each default route before combining the line for the drawer. */
+function upstreams(members) {
+	return [ 4, 6 ].map(function(family) {
+		var pick = null, best = null, v6 = family === 6;
+		members.forEach(function(i) {
+			var r = defRoute(i, family);
+			if (r && (!best || metric(i, r) < metric(pick, best))) { pick = i; best = r; }
+		});
+		if (!pick) return null;
+		var gw = best.nexthop;
+		return {
+			family: family, iface: pick.interface, proto: typeof pick.proto === 'string' ? pick.proto : null,
+			metric: metric(pick, best),
+			uptime: finite(pick.uptime) && pick.uptime >= 0 ? pick.uptime : null,
+			addresses: cidrs(pick[v6 ? 'ipv6-address' : 'ipv4-address']),
+			prefixes: v6 ? prefixes(pick['ipv6-prefix']) : [],
+			gateway: typeof gw === 'string' && gw && gw !== '0.0.0.0' && gw !== '::' ? gw : null,
+			dns: arr(pick['dns-server']).filter(function(s) { return typeof s === 'string' && s && (s.indexOf(':') >= 0) === v6; })
+		};
+	}).filter(Boolean);
+}
+
 /* a line's other interfaces add their addresses and DNS to it (wan6's
    IPv6 on wan's line) */
 function absorb(x, g) {
@@ -274,6 +339,20 @@ function absorb(x, g) {
 	});
 	x.metric = g.metric;
 	x.ifaces = g.members.map(function(i) { return i.interface; });
+	x.families = upstreams(g.members);
+	if (g.configuredMetric != null) {
+		/* The lookup tells us the device and metric, never the next hop.
+		   Don't infer a bridge port from the configured gateway. */
+		x.configuredMetric = g.configuredMetric;
+		x.configuredGateway = x.gateway;
+		x.gateway = null;
+		x.families.forEach(function(f) {
+			if (f.family === (g.r.family ? 6 : 4)) {
+				f.metric = g.metric;
+				f.gateway = null;
+			}
+		});
+	}
 	return x;
 }
 /* Weights belong to the L3 devices in one IPv4 default, never to the
@@ -311,6 +390,15 @@ function prefixes(list) {
 	});
 	return out;
 }
+function bytePair(s) {
+	return !!s && finite(s.rx_bytes) && finite(s.tx_bytes) && s.rx_bytes >= 0 && s.tx_bytes >= 0;
+}
+
+function blindCounter(parent, port) {
+	return parent && port && ((num(parent.rx_bytes) === 0 && num(port.rx_bytes) > 0) ||
+		(num(parent.tx_bytes) === 0 && num(port.tx_bytes) > 0));
+}
+
 /* Two lines on DSA ports of one switch: the conduit carries both (and
    the other ports), so each keeps its own port's counters. */
 function ownConduits(lines) {
@@ -322,6 +410,8 @@ function ownConduits(lines) {
 }
 
 return baseclass.extend({
+	bytePair: bytePair,
+
 	/* the highest rate a sample may carry; above it a counter was reset */
 	MAX_BPS: MAX_BPS,
 
@@ -484,27 +574,36 @@ return baseclass.extend({
 	},
 
 	/* Rates for a set of counters { key: { rx, tx, src, at } } captured at
-	   `at`. Returns { next, rates }; next holds only keys present now, so
-	   the state cannot grow with every station that ever associated. src
+	   `at`. Only keys present now enter next, so state cannot grow
+	   with every station that ever associated. src
 	   names where a key's counters come from (a switch port's: its chip,
 	   'switch', or the kernel, none): a rate is only ever of two readings
 	   of one source, so a key whose source changed starts over. A key with
 	   its own at was read then, on its source's clock (a switch port's:
 	   the device's monotonic clock), and is rated by it, never by when
 	   the reply came in; that clock going back (the device started again)
-	   starts the key over */
-	rates: function(prevMap, counters, at) {
-		var next = Object.create(null), rates = Object.create(null), self = this;
+	   starts the key over. A reset invalidates a displayed rate. A skipped
+	   sample leaves the old baseline and rate valid. */
+	rates: function(prevMap, counters, at, order) {
+		var next = Object.create(null), rates = Object.create(null), reset = Object.create(null), skipped = [], self = this;
 		Object.keys(obj(counters)).forEach(function(k) {
 			var c = counters[k];
 			if (!c) return;
 			var p = own(prevMap, k) ? prevMap[k] : null;
+			/* A faster sampler already saw the reset. Ignore older reads,
+			   then start over without reporting the same reset twice. */
+			if (p && p.resetOrder) {
+				if (order < p.resetOrder) { next[k] = p; return; }
+				p = null;
+			}
 			var cur = { at: finite(c.at) ? c.at : at, rx: num(c.rx), tx: num(c.tx), src: c.src || null };
 			var r = p && (p.src !== cur.src || (finite(c.at) && cur.at < p.at)) ? { state: 'first' } : self.counterRate(p, cur);
 			if (r.state === 'ok') rates[k] = { rx: r.rx, tx: r.tx };
+			else if (r.state === 'skip') skipped.push(k);
+			else if (p) reset[k] = true;
 			next[k] = r.state === 'skip' ? p : cur;
 		});
-		return { next: next, rates: rates };
+		return { next: next, rates: rates, reset: reset, skipped: skipped };
 	},
 
 	/* luci.vantage.traffic hosts (luci-app-vantage-traffic, #110), checked
@@ -628,11 +727,10 @@ return baseclass.extend({
 
 	/* Pick the interface carrying traffic in/out of this device, and the
 	   physical device its counters live on. Prefer interfaces with a default
-	   route in the main table, as the kernel picks among them (groupLines):
-	   real lines before tunnels, IPv4 before IPv6, then the lowest metric
-	   (multi-WAN: the backup uplink has the higher one), with
-	   wan/wan6/*wan* priority only on a tie. A softwire (DS-Lite, MAP-E,
-	   464XLAT) carries IPv4 over the IPv6 uplink: the uplink shown is
+	   route in the main table (groupLines): real lines before tunnels,
+	   IPv4 before IPv6, then the lowest metric, with the kernel breaking
+	   ties and identifying a better live default. A softwire (DS-Lite,
+	   MAP-E, 464XLAT) carries IPv4 over the IPv6 uplink: the uplink shown is
 	   the line, not the tunnel. Fall back to WAN names, then
 	   the first up interface. A bridge, or a VLAN on one (br-lan.10), is
 	   followed to its wired member (wireless members skipped): the port
@@ -645,9 +743,10 @@ return baseclass.extend({
 	   VPN over the line, `tunnel` names it (ridingTunnel). */
 	resolveUplink: function(ifaces, devs, wirelessNames, via, kernel) {
 		devs = obj(devs);
-		var g = groupLines(ifaces, devs, kernel)[0], up = upIfaces(ifaces);
+		var g = groupLines(this, ifaces, devs, wirelessNames, kernel)[0], up = upIfaces(ifaces);
 		if (g) {
-			var x = absorb(this.line(g.r.i, devs, wirelessNames, via), g), t = g.tunnel && g.tunnel.i;
+			var x = absorb(this.line(g.r.i, devs, wirelessNames, via, g.configuredMetric != null), g);
+			var t = g.tunnel && g.tunnel.i;
 			x.tunnel = t ? { iface: t.interface, proto: t.proto && t.proto !== 'none' ? t.proto : null, dev: t.l3_device || t.device, metric: g.tunnel.metric } : null;
 			return x;
 		}
@@ -673,7 +772,7 @@ return baseclass.extend({
 		var self = this;
 		if (!main) return [];
 		devs = obj(devs);
-		return groupLines(ifaces, devs, kernel).filter(function(g) {
+		return groupLines(this, ifaces, devs, wirelessNames, kernel).filter(function(g) {
 			return g.l3.indexOf(main.l3dev) < 0 && !g.members.some(function(i) { return i.interface === main.iface; });
 		}).map(function(g) {
 			var r = defRoute(g.r.i), hop = r && r.nexthop;
@@ -713,13 +812,36 @@ return baseclass.extend({
 		   that share the port go back to their own (ownConduits). */
 		var under = pick.proto === 'pppoe' && typeof pick.device === 'string' && pick.device !== l3 && devs[pick.device] ? pick.device : null;
 		var counted = under ? devs[under] : d, statsDev = under || dev;
+		/* 802.1Q VLAN over a physical non-bridge device with hardware flow
+		   offload (e.g. sfp1.200 on sfp1 with MediaTek PPE / hw-tc-offload):
+		   offloaded packets bypass the VLAN netdev and are counted on its
+		   parent device. Keep the VLAN's own counters when the parent does
+		   not offload or is blind in a direction the VLAN actively counts. */
+		var vlanParent = null, vlanBase = statsDev;
+		for (var vi = 0; !br && vi < 4 && typeof vlanBase === 'string'; vi++) {
+			var vd = devs[vlanBase], vm = VLAN_DEV.exec(vlanBase);
+			var vp = (vd && typeof vd.parent === 'string' && vd.parent !== vlanBase && devs[vd.parent]) ? vd.parent
+				: (vm && devs[vm[1]]) ? vm[1] : null;
+			if (!vp || isBridge(devs[vp])) break;
+			if (!((vd && (vd.devtype === 'vlan' || vd.type === 'VLAN' || vd.type === '8021q')) || vm)) break;
+			vlanParent = vp;
+			vlanBase = vp;
+		}
+		var phys = (vlanParent && devs[vlanParent]) || counted || d;
+		if (vlanParent && devs[vlanParent] && devs[vlanParent]['hw-tc-offload']) {
+			var ps = devs[vlanParent].statistics, vs = counted && counted.statistics;
+			if (bytePair(ps) && !blindCounter(ps, vs)) {
+				statsDev = vlanParent;
+				counted = devs[vlanParent];
+			}
+		}
 		/* DSA with hardware flow offload usually counts offloaded traffic on
 		   its conduit, not the port itself; keep the port when the conduit is
 		   blind in a direction the port is actively counting (e.g. IPQ60xx, #266). */
 		if (!under && d && d.devtype === 'dsa' && d['hw-tc-offload'] && d.conduit && devs[d.conduit]) {
 			var cs = devs[d.conduit].statistics, ws = d.statistics;
-			var blind = !!(cs && ws && ((num(cs.rx_bytes) === 0 && num(ws.rx_bytes) > 0) || (num(cs.tx_bytes) === 0 && num(ws.tx_bytes) > 0)));
-			if (!blind) statsDev = d.conduit;
+			/* With neither baseline yet, still probe the expected conduit. */
+			if ((bytePair(cs) || !bytePair(ws)) && !blindCounter(cs, ws)) statsDev = d.conduit;
 		}
 
 		var route = defRoute(pick), hop = route && route.nexthop;
@@ -729,14 +851,17 @@ return baseclass.extend({
 			dev: dev,
 			port: port,
 			statsDev: statsDev,
+			underDev: under,
+			vlanParent: vlanParent,
 			isWan: /wan/i.test(pick.interface),
 			proto: pick.proto || null,
 			uptime: finite(pick.uptime) ? pick.uptime : null,
 			up: !!pick.up,
-			carrier: d ? d.carrier !== false : null,
-			speed: d ? this.parseSpeed(d.speed) : null,
+			carrier: (d && d.carrier === false) || (phys && phys.carrier === false) ? false : (d || phys) ? true : null,
+			/* cellular modems report the USB bus speed (e.g. 480H), not the radio link */
+			speed: (d && d.devtype === 'wwan') || (phys && phys.devtype === 'wwan') ? null : ((d && this.parseSpeed(d.speed)) || (phys ? this.parseSpeed(phys.speed) : null)),
 			/* what the link could be at best (bestLink), or null */
-			linkMax: bestLink(d),
+			linkMax: bestLink(d) || bestLink(phys),
 			ipv4: cidrs(pick['ipv4-address']),
 			ipv6: cidrs(pick['ipv6-address']),
 			prefix6: prefixes(pick['ipv6-prefix']),
@@ -747,6 +872,7 @@ return baseclass.extend({
 			dns: arr(pick['dns-server']).filter(function(s) { return typeof s === 'string'; }),
 			/* the interfaces the line is made of (wan, wan6) */
 			ifaces: [ pick.interface ],
+			families: [],
 			stats: counted && counted.statistics ? counted.statistics : null,
 			ownStats: d && d.statistics ? d.statistics : null
 		};
@@ -779,7 +905,7 @@ return baseclass.extend({
 		});
 		return Object.keys(devs).filter(function(n) {
 			var d = obj(devs[n]), m = VLAN_DEV.exec(n);
-			return routed[n] === true && n !== line.dev && n !== line.l3dev && !!d.statistics && (d.devtype === 'vlan' || d.type === 'VLAN') &&
+			return routed[n] === true && n !== line.dev && n !== line.l3dev && n !== line.underDev && !!d.statistics && (d.devtype === 'vlan' || d.type === 'VLAN' || d.type === '8021q') &&
 				(typeof d.parent === 'string' ? d.parent : m && m[1]) === on;
 		});
 	},
@@ -1002,6 +1128,16 @@ return baseclass.extend({
 
 	/* --------------------------------------------- paired access points */
 
+	/* Only a later, complete list from the AP that last saw this
+	   device can establish that it is no longer there. */
+	apObservedAfter: function(aps, samples, last) {
+		var sample = samples && samples[last.ap];
+		if (!sample || (last.at != null && sample.time <= last.at)) return false;
+		return arr(aps).some(function(a) {
+			return a.id === last.ap && a.state === 'ok' && !(last.wired ? a.wiredIncomplete : a.incomplete);
+		});
+	},
+
 	/* vantage.collector report -> the paired access points, checked again
 	   here (types, ranges, MACs, caps), whatever the collector did:
 	   [ { id, name, addr, state, error, age, info: { name, model, uptime }
@@ -1067,6 +1203,14 @@ return baseclass.extend({
 			};
 			if (state === 'ok') {
 				var nodeOf = Object.create(null), seen = Object.create(null);
+				/* Older APs did not flag capped reports. The collector can
+				   hold its last answer past a fetch interval + timeout (10 + 15 s). */
+				var stale = !!x.error || a.age == null || a.age > 25;
+				if (rep.wiredIncomplete === true || stale || arr(rep.wired).length >= MAX_AP_WIRED)
+					a.wiredIncomplete = true;
+				if (rep.incomplete === true || stale ||
+				    arr(rep.stations).length >= MAX_AP_STATIONS || total + arr(rep.stations).length > MAX_REMOTE_STATIONS)
+					a.incomplete = true;
 				arr(rep.macs).slice(0, MAX_AP_OWN).forEach(function(v) { var o = unicast(v); if (o && a.macs.indexOf(o) < 0) a.macs.push(o); });
 				arr(rep.ssids).slice(0, MAX_AP_SSIDS).forEach(function(s) {
 					s = obj(s);
@@ -1456,7 +1600,7 @@ return baseclass.extend({
 			   uplink falls back to while every line is down */
 			if (!x || typeof x.iface !== 'string' || x.defaultRoute === false) return;
 			/* a line that is not on a bridge: the device under its PPPoE session too */
-			var names = [ x.port ].concat(x.port && x.port === x.l3dev ? [ x.statsDev ] : []), e = null, name = fmt.safeText(x.iface, 32);
+			var names = [ x.port ].concat(x.port && x.port === x.l3dev ? [ x.underDev, x.statsDev ] : []), e = null, name = fmt.safeText(x.iface, 32);
 			function at(n) { return typeof n === 'string' ? byDev[n] || only[n] || byDev[under(n)] || null : null; }
 			/* the device itself, or the one a macvlan or a named VLAN is on */
 			names.forEach(function(n) { if (!e && typeof n === 'string') e = at(n) || at(obj(devs[n]).parent); });
@@ -1685,18 +1829,46 @@ return baseclass.extend({
 				if (ss.mode !== 'sta' && ss.mode !== 'mesh') apSta[mac] = true;
 			});
 		});
+		/* the network on each bridge (or bridge VLAN: br-lan.10), and its
+		   IPv4 subnets for the hosts' addresses */
+		var lans = Object.create(null);
+		arr(raw.ifaces).forEach(function(i) {
+			var d = i && (i.l3_device || i.device);
+			if (typeof d !== 'string' || !i.interface || i.up === false) return;
+			/* A DHCPv6 alias can precede the interface with the host's
+			   IPv4 subnet on the same VLAN. */
+			var ipv4 = arr(i['ipv4-address']).map(function(a) { return a && a.address ? a.address + '/' + a.mask : null; }).filter(Boolean);
+			if (!lans[d] || (!lans[d].ipv4.length && ipv4.length))
+				lans[d] = { name: String(i.interface), ipv4: ipv4 };
+		});
+		function fdbInSubnet(entry, mac) {
+			var l = entry && entry.bridge ? ((entry.vlan != null && lans[entry.bridge + '.' + entry.vlan]) || lans[entry.bridge] || null) : null;
+			if (!l || !l.ipv4.length) return false;
+			return arr(hintOf(mac).ipaddrs).some(function(ip) {
+				return typeof ip === 'string' && l.ipv4.some(function(s) {
+					var p = s.split('/');
+					return +p[1] >= 8 && self.ipv4InSubnet(ip, p[0], p[1]);
+				});
+			});
+		}
 		/* wired hosts: what the bridges learned on ports that are not
 		   Wi-Fi, once per MAC (the entry heard last, a learned one before
-		   a static one), stations left out */
+		   a static one, and on equal age the VLAN holding the host's IPv4
+		   address, #347), stations left out */
 		var staMacs = Object.create(null), fdb = Object.create(null), wiredMacs = [];
 		everyone.forEach(function(e) { staMacs[e.mac] = true; });
 		arr(raw.fdb).forEach(function(h) {
 			var mac = h && names.normMac(h.mac);
 			if (!mac || staMacs[mac] || typeof h.port !== 'string' || self.isWireless(h.port, devs[h.port], wlNames)) return;
 			var seen = finite(h.seen) && h.seen >= 0 ? h.seen : null, prev = fdb[mac];
-			if (prev && (seen == null || (prev.seen != null && prev.seen <= seen))) return;
+			var cur = { port: h.port, bridge: typeof h.bridge === 'string' ? h.bridge : null, vlan: finite(h.vlan) ? h.vlan : null, seen: seen };
+			if (prev) {
+				if (seen == null && prev.seen != null) return;
+				if (prev.seen != null && prev.seen < seen) return;
+				if (prev.seen === seen && !(fdbInSubnet(cur, mac) && !fdbInSubnet(prev, mac))) return;
+			}
 			if (!prev) wiredMacs.push(mac);
-			fdb[mac] = { port: h.port, bridge: typeof h.bridge === 'string' ? h.bridge : null, vlan: finite(h.vlan) ? h.vlan : null, seen: seen };
+			fdb[mac] = cur;
 		});
 		/* the MACs the host hints give an address, each once. An IPv6
 		   address by its value: it has many spellings (a pairing keeps the
@@ -1811,10 +1983,53 @@ return baseclass.extend({
 			var via = this.resolveUplink(raw.ifaces, devs, wlNames, gwPort, kernel);
 			if (via && via.port === gwPort) uplink = via;
 		}
-		var uplinks = uplink ? ownConduits([ uplink ].concat(this.extraUplinks(raw.ifaces, devs, wlNames, uplink, function(hop, l3) {
+		var uplinks = uplink ? [ uplink ].concat(this.extraUplinks(raw.ifaces, devs, wlNames, uplink, function(hop, l3) {
 			var mac = macOf(hop, l3);
 			return mac ? linePort(mac, l3) : null;
-		}, kernel).slice(0, MAX_LINES))) : [];
+		}, kernel).slice(0, MAX_LINES)) : [];
+		/* A VLAN uplink counted on its offloaded parent keeps the VLAN's own
+		   counters when the parent is bridged, carries another interface or a
+		   sibling VLAN (router-on-a-stick, where offloaded sibling traffic
+		   also bypasses its VLAN counters), or belongs to a swconfig switch. */
+		uplinks.forEach(function(u) {
+			var base = u.underDev || u.dev;
+			if (!u.vlanParent || u.statsDev !== u.vlanParent || u.statsDev === base) return;
+			var parent = u.statsDev;
+			var sw = raw.switches && (own(raw.switches, base) || own(raw.switches, u.dev));
+			function usesParent(n) {
+				if (typeof n !== 'string' || !n) return false;
+				if (n === parent) return true;
+				if (n === base || n === u.dev || n === u.l3dev) return false;
+				var cur = n;
+				for (var k = 0; k < 4 && typeof cur === 'string'; k++) {
+					var cd = devs[cur], cm = VLAN_DEV.exec(cur);
+					var cp = (cd && typeof cd.parent === 'string' && cd.parent !== cur && devs[cd.parent]) ? cd.parent
+						: (cm && devs[cm[1]]) ? cm[1] : null;
+					if (!cp) break;
+					if (!((cd && (cd.devtype === 'vlan' || cd.type === 'VLAN' || cd.type === '8021q')) || cm)) break;
+					if (cp === parent) return true;
+					cur = cp;
+				}
+				return false;
+			}
+			var bridged = Object.keys(devs).some(function(bn) {
+				var bd = obj(devs[bn]);
+				return (bd.type === 'bridge' || bd.devtype === 'bridge' || Array.isArray(bd['bridge-members'])) && bd.up !== false && arr(bd['bridge-members']).some(usesParent);
+			});
+			var shared = bridged || upIfaces(raw.ifaces).some(function(i) {
+				if (arr(u.ifaces).indexOf(i.interface) >= 0) return false;
+				return [ i.l3_device, i.device ].some(function(n) {
+					return usesParent(n) || arr(obj(devs[n])['bridge-members']).some(usesParent);
+				});
+			});
+			if (sw || shared) {
+				u.statsDev = base;
+				u.stats = devs[base] && devs[base].statistics ? devs[base].statistics : u.ownStats;
+			}
+		});
+		/* Separate VLANs on one parent have distinct counters. Only sessions
+		   still sharing a device after that check need their own counters. */
+		ownConduits(uplinks);
 		routeWeights(uplinks, kernel);
 		uplinks.forEach(function(u) {
 			u.minus = self.lineVlans(u, devs, raw.ifaces);
@@ -1885,14 +2100,6 @@ return baseclass.extend({
 		var perNeigh = Object.create(null), neighFull = Object.keys(ownNets).length > 0 && arr(raw.neigh).length >= 512;
 		arr(raw.neigh).forEach(function(h) {
 			if (h && typeof h.dev === 'string' && ownNets[h.dev] && (perNeigh[h.dev] = (perNeigh[h.dev] || 0) + 1) >= 128) neighFull = true;
-		});
-		/* the network on each bridge (or bridge VLAN: br-lan.10), and its
-		   IPv4 subnets for the hosts' addresses */
-		var lans = Object.create(null);
-		arr(raw.ifaces).forEach(function(i) {
-			var d = i && (i.l3_device || i.device);
-			if (typeof d === 'string' && i.interface && !lans[d])
-				lans[d] = { name: String(i.interface), ipv4: arr(i['ipv4-address']).map(function(a) { return a && a.address ? a.address + '/' + a.mask : null; }).filter(Boolean) };
 		});
 		/* A bridge that does not filter by VLAN has its VLANs as 802.1q devices
 		   on it (br-lan.10), and its table gives no host a VLAN: every host
@@ -2460,8 +2667,23 @@ return baseclass.extend({
 			ports: this.ports(devs, raw.switches, raw.switchState, wlNames, wired, uplinks),
 			/* the paired access points (collectorAps), [] without any */
 			accessPoints: aps,
-			apHosts: apHosts
+			apHosts: apHosts,
+			/* known proxy suites from luci.vantage proxies (#7) */
+			proxies: this.proxies(raw.proxies)
 		};
+	},
+
+	/* known proxy suites from luci.vantage proxies (#7) */
+	proxies: function(reply) {
+		var list = reply && Array.isArray(reply.suites) ? reply.suites : [];
+		var byId = Object.create(null);
+		list.forEach(function(s) {
+			if (!s || typeof s !== 'object' || typeof s.id !== 'string') return;
+			if (!own(PROXY_SUITES, s.id) || byId[s.id]) return;
+			var meta = PROXY_SUITES[s.id];
+			byId[s.id] = { id: s.id, name: meta.name, running: s.running === true, page: meta.page };
+		});
+		return PROXY_ORDER.filter(function(id) { return !!byId[id]; }).map(function(id) { return byId[id]; });
 	},
 
 	/* SSIDs with the same name and security across radios -> one entry
